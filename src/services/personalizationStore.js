@@ -7,6 +7,7 @@
 
 import { isSupabaseConfigured, supabase } from '../utils/supabase';
 import { getCurrentSession } from './authService';
+import { uploadFileToStorage } from './supabaseStorageService';
 
 const ASSISTANTS_TABLE = 'personal_assistants';
 const PROMPTS_TABLE = 'personal_prompts';
@@ -36,15 +37,114 @@ const ensureAuth = async () => {
   return userId;
 };
 
-const fromAssistantRow = (row) => ({
-  id: row.id,
-  name: row.name,
-  description: row.description || '',
-  systemPrompt: row.system_prompt || '',
-  specialty: row.specialty || '',
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-});
+const AVATAR_TAG_REGEX = /\n?<!--lusti:avatar:([\s\S]*?)-->/;
+
+export const getCachedAvatar = (id) => {
+  if (typeof window === 'undefined' || !id) return '';
+  try {
+    return localStorage.getItem(`lusti_assistant_avatar_${id}`) || '';
+  } catch {
+    return '';
+  }
+};
+
+export const cacheAvatar = (id, avatarUrl) => {
+  if (typeof window === 'undefined' || !id) return;
+  try {
+    if (avatarUrl) {
+      localStorage.setItem(`lusti_assistant_avatar_${id}`, avatarUrl);
+    } else {
+      localStorage.removeItem(`lusti_assistant_avatar_${id}`);
+    }
+  } catch {}
+};
+
+export const removeCachedAvatar = (id) => {
+  if (typeof window === 'undefined' || !id) return;
+  try {
+    localStorage.removeItem(`lusti_assistant_avatar_${id}`);
+  } catch {}
+};
+
+export const parseDescriptionAndAvatar = (rawDescription, assistantId) => {
+  let description = String(rawDescription || '').trim();
+  let avatarUrl = '';
+  const match = description.match(AVATAR_TAG_REGEX);
+  if (match) {
+    avatarUrl = match[1].trim();
+    description = description.replace(AVATAR_TAG_REGEX, '').trim();
+  }
+  if (!avatarUrl && assistantId) {
+    avatarUrl = getCachedAvatar(assistantId);
+  }
+  return { description, avatarUrl };
+};
+
+export const compressImage = (file, maxSize = 256, quality = 0.85) => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > height) {
+          if (width > maxSize) {
+            height = Math.round((height * maxSize) / width);
+            width = maxSize;
+          }
+        } else {
+          if (height > maxSize) {
+            width = Math.round((width * maxSize) / height);
+            height = maxSize;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        try {
+          const webp = canvas.toDataURL('image/webp', quality);
+          if (webp.startsWith('data:image/webp')) {
+            return resolve(webp);
+          }
+        } catch {}
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = reject;
+      img.src = e.target.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+};
+
+export const uploadAssistantAvatar = async (file) => {
+  const dataUrl = await compressImage(file, 256, 0.85);
+  try {
+    const storageResult = await uploadFileToStorage(file, 'assistant-avatars');
+    if (storageResult?.publicUrl) {
+      return storageResult.publicUrl;
+    }
+  } catch {
+    // Fallback al dataUrl optimizado
+  }
+  return dataUrl;
+};
+
+const fromAssistantRow = (row) => {
+  const { description, avatarUrl: parsedAvatar } = parseDescriptionAndAvatar(row.description, row.id);
+  return {
+    id: row.id,
+    name: row.name,
+    description,
+    avatarUrl: parsedAvatar || row.avatar_url || '',
+    systemPrompt: row.system_prompt || '',
+    specialty: row.specialty || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+};
 
 const fromPromptRow = (row) => ({
   id: row.id,
@@ -76,17 +176,22 @@ export const listAssistants = async () => {
   return (data || []).map(fromAssistantRow);
 };
 
-export const createAssistant = async ({ name, description = '', systemPrompt = '', specialty = '' }) => {
+export const createAssistant = async ({ name, description = '', systemPrompt = '', specialty = '', avatarUrl = '' }) => {
   const cleanName = String(name || '').trim();
   if (!cleanName) throw new Error('El asistente necesita un nombre.');
   const userId = await ensureAuth();
+
+  const cleanDesc = String(description || '').trim();
+  const finalDescription = avatarUrl
+    ? `${cleanDesc}\n<!--lusti:avatar:${avatarUrl}-->`
+    : cleanDesc;
 
   const { data, error } = await supabase
     .from(ASSISTANTS_TABLE)
     .insert({
       user_id: userId,
       name: cleanName,
-      description: String(description || '').trim(),
+      description: finalDescription,
       system_prompt: String(systemPrompt || '').trim(),
       specialty: String(specialty || '').trim(),
     })
@@ -94,6 +199,9 @@ export const createAssistant = async ({ name, description = '', systemPrompt = '
     .single();
 
   if (error) throw new Error(`No se pudo guardar el asistente: ${error.message}`);
+  if (data?.id && avatarUrl) {
+    cacheAvatar(data.id, avatarUrl);
+  }
   return fromAssistantRow(data);
 };
 
@@ -101,9 +209,20 @@ export const updateAssistant = async (id, patch) => {
   const userId = await ensureAuth();
   const update = { updated_at: new Date().toISOString() };
   if (patch.name !== undefined) update.name = String(patch.name).trim();
-  if (patch.description !== undefined) update.description = String(patch.description).trim();
   if (patch.systemPrompt !== undefined) update.system_prompt = String(patch.systemPrompt).trim();
   if (patch.specialty !== undefined) update.specialty = String(patch.specialty).trim();
+
+  if (patch.description !== undefined || patch.avatarUrl !== undefined) {
+    const rawDesc = patch.description !== undefined ? patch.description : '';
+    const cleanDesc = String(rawDesc || '').replace(AVATAR_TAG_REGEX, '').trim();
+    const avatar = patch.avatarUrl !== undefined ? patch.avatarUrl : getCachedAvatar(id);
+    update.description = avatar ? `${cleanDesc}\n<!--lusti:avatar:${avatar}-->` : cleanDesc;
+    if (avatar) {
+      cacheAvatar(id, avatar);
+    } else {
+      removeCachedAvatar(id);
+    }
+  }
 
   const { data, error } = await supabase
     .from(ASSISTANTS_TABLE)
@@ -119,6 +238,7 @@ export const updateAssistant = async (id, patch) => {
 
 export const deleteAssistant = async (id) => {
   const userId = await ensureAuth();
+  removeCachedAvatar(id);
   const { error } = await supabase
     .from(ASSISTANTS_TABLE)
     .delete()

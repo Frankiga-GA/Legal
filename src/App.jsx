@@ -2,6 +2,7 @@
 import React, { useEffect, useRef, useState, lazy, Suspense } from 'react';
 import toast, { Toaster } from 'react-hot-toast';
 
+import { Menu, X } from 'lucide-react';
 import LandingPage from './components/LandingPage';
 import LoginPage from './components/LoginPage';
 import LegalPage from './components/LegalPage';
@@ -276,7 +277,8 @@ function App() {
 
   const handleLogin = (nextSession) => {
     setSession(nextSession);
-    window.history.pushState({}, '', `/${activeTab}`);
+    setActiveTab('dashboard');
+    window.history.pushState({}, '', '/dashboard');
     setIsLanding(false);
     if (nextSession?.user?.id && !hasCompletedOnboarding(nextSession.user.id)) {
       setShowOnboarding(true);
@@ -287,15 +289,16 @@ function App() {
     await signOut();
     setSession(null);
     window.history.pushState({}, '', '/');
-    setActiveTab('library');
+    setActiveTab('dashboard');
     setIsLanding(true);
   };
 
   useEffect(() => {
     if (!isAuthLoading && session && (window.location.pathname === '/' || window.location.pathname === '/login')) {
-      window.history.replaceState({}, '', `/${activeTab}`);
+      setActiveTab('dashboard');
+      window.history.replaceState({}, '', '/dashboard');
     }
-  }, [session, isAuthLoading, activeTab]);
+  }, [session, isAuthLoading]);
 
   // Bloquea el boton "Atras" del navegador solo si intenta salir de la app
   // (landing, login, etc.). La navegacion interna la maneja el sidebar.
@@ -316,7 +319,7 @@ function App() {
 
     const onPopState = () => {
       const currentUrlTab = window.location.pathname.replace('/', '');
-      if (['case-workspace', 'library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings'].includes(currentUrlTab)) {
+      if (['dashboard', 'case-workspace', 'library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings'].includes(currentUrlTab)) {
         setActiveTab(currentUrlTab);
       }
       if (!window.history.state?.app) {
@@ -385,8 +388,10 @@ function App() {
   if (isAuthLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-100">
-        <div className="text-center">
-          <div className="mx-auto mb-4 h-8 w-8 rounded-full border border-zinc-800 border-t-zinc-900 animate-spin"></div>
+        <div className="text-center flex flex-col items-center">
+          <div className="relative mb-4 flex h-14 w-14 items-center justify-center overflow-hidden rounded-2xl bg-white p-1.5 shadow-2xl animate-pulse">
+            <img src="/logo.jpg" alt="LUSTI" className="h-full w-full object-contain" />
+          </div>
           <p className="text-[10px] font-bold uppercase tracking-[0.3em] text-slate-400">Cargando LUSTI</p>
         </div>
       </div>
@@ -419,9 +424,10 @@ function App() {
       <div className="md:hidden absolute top-6 left-6 z-50">
         <button 
           onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-          className="rounded-lg border border-white/[0.08] bg-brand-dark p-3 text-brand-ivory shadow-sm"
+          className="rounded-lg border border-white/[0.08] bg-brand-dark p-2.5 text-brand-ivory shadow-sm hover:border-white/[0.2] transition-colors"
+          aria-label="Menú principal"
         >
-            {isMobileMenuOpen ? '✖' : '☰'}
+          {isMobileMenuOpen ? <X className="h-5 w-5 text-brand-gold" /> : <Menu className="h-5 w-5 text-brand-ivory" />}
         </button>
       </div>
 
@@ -440,7 +446,7 @@ function App() {
               <Sidebar
                 activeTab={activeTab}
                 setActiveTab={handleTabChange}
-                onHome={() => setIsLanding(true)}
+                onHome={() => handleTabChange('dashboard')}
                 onLogout={handleLogout}
                 userEmail={session.user?.email}
                 collapsed={isSidebarCollapsed}

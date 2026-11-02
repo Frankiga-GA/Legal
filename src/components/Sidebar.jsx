@@ -1,21 +1,37 @@
 // src/components/Sidebar.jsx
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  Bot,
   CalendarDays,
   FileText,
   LayoutDashboard,
   LogOut,
   MessageSquare,
   Newspaper,
-  Scale,
   Settings,
+  X,
 } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 
 const Sidebar = ({ activeTab, setActiveTab, onHome, onLogout, userEmail, collapsed = false, onToggleCollapse, showDrive = false }) => {
+  const [showLogoutModal, setShowLogoutModal] = useState(false);
+
+  useEffect(() => {
+    if (!showLogoutModal) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setShowLogoutModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showLogoutModal]);
+
   const primaryItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'library', label: 'Mis Expedientes', icon: FileText },
-    { id: 'ai-chat', label: 'Consultar', icon: MessageSquare },
+    { id: 'ai-chat', label: 'Asistentes IA', icon: Bot },
     { id: 'calendar', label: 'Agenda', icon: CalendarDays },
   ];
 
@@ -31,8 +47,12 @@ const Sidebar = ({ activeTab, setActiveTab, onHome, onLogout, userEmail, collaps
           onClick={onHome}
           className={`group flex cursor-pointer items-center gap-4 transition-opacity hover:opacity-80 ${collapsed ? 'justify-center' : ''}`}
         >
-          <div className="rounded-lg bg-brand-gold p-3 shadow-sm">
-            <Scale className="h-5 w-5 text-brand-black" />
+          <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/[0.1] bg-white p-1 shadow-sm transition-transform duration-200 group-hover:scale-105">
+            <img
+              src="/logo.jpg"
+              alt="LUSTI"
+              className="h-full w-full object-contain"
+            />
           </div>
           {!collapsed ? (
             <div>
@@ -83,13 +103,72 @@ const Sidebar = ({ activeTab, setActiveTab, onHome, onLogout, userEmail, collaps
           {!collapsed ? <p className="truncate text-xs font-medium text-brand-ivory">{userEmail || 'Usuario autenticado'}</p> : null}
         </div>
         <button
-          onClick={onLogout}
-          className={`flex w-full items-center justify-between rounded-lg border border-white/[0.08] bg-white/[0.02] text-xs font-semibold text-brand-accent shadow-sm transition-colors hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-400 ${collapsed ? 'px-3 py-4' : 'px-4 py-3'}`}
+          type="button"
+          onClick={() => setShowLogoutModal(true)}
+          className={`flex w-full items-center justify-between rounded-lg border border-brand-gray bg-white/[0.02] text-xs font-semibold text-brand-accent shadow-sm transition-colors hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-400 ${collapsed ? 'px-3 py-4' : 'px-4 py-3'}`}
+          title="Cerrar sesión"
         >
-          {!collapsed ? 'Cerrar sesion' : null}
+          {!collapsed ? 'Cerrar sesión' : null}
           <LogOut className="h-4 w-4" />
         </button>
       </div>
+
+      {/* Modal de confirmación de cierre de sesión renderizado en el body para centrarse en toda la pantalla */}
+      {showLogoutModal && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in"
+          onClick={() => setShowLogoutModal(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-brand-gray bg-brand-dark p-6 shadow-2xl animate-fade-in-up"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-red-500/10 text-red-400 border border-red-500/20">
+                <LogOut className="h-5 w-5" />
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLogoutModal(false)}
+                className="rounded-lg p-1.5 text-brand-accent hover:bg-white/[0.05] hover:text-brand-ivory transition-colors"
+                aria-label="Cancelar"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4">
+              <h3 className="text-base font-bold text-brand-ivory">
+                ¿Cerrar sesión?
+              </h3>
+              <p className="mt-1.5 text-xs text-brand-accent leading-relaxed">
+                ¿Estás seguro de que deseas salir del sistema? Para volver a acceder a tus expedientes deberás iniciar sesión nuevamente.
+              </p>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowLogoutModal(false)}
+                className="rounded-lg border border-brand-gray px-4 py-2 text-xs font-semibold text-brand-accent transition-colors hover:bg-white/[0.05] hover:text-brand-ivory"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowLogoutModal(false);
+                  onLogout();
+                }}
+                className="rounded-lg bg-red-500 px-4 py-2 text-xs font-bold text-white shadow-md shadow-red-500/20 transition-all hover:bg-red-600 active:scale-[0.98]"
+              >
+                Sí, cerrar sesión
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 };

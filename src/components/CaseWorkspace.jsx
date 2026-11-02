@@ -27,6 +27,7 @@ import {
   Users,
   Video,
   X,
+  Info,
 } from 'lucide-react';
 // src/components/CaseWorkspace.jsx
 import toast, { Toaster } from 'react-hot-toast';
@@ -1109,8 +1110,11 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
               )}
 
               <div className="rounded-lg border border-dashed border-white/[0.06] bg-white/[0.01] p-4 text-[11px] text-brand-accent/70">
-                <p className="font-semibold text-brand-accent">💡 Tip</p>
-                <p className="mt-1 leading-relaxed">Acepta links de Google Meet, Zoom, Microsoft Teams, Whereby o cualquier sala virtual. Si subís una resolución que mencione la audiencia, la IA detecta el link automáticamente.</p>
+                <p className="flex items-center gap-1.5 font-semibold text-brand-gold">
+                  <Info className="h-3.5 w-3.5 text-brand-gold" />
+                  <span>Tip</span>
+                </p>
+                <p className="mt-1 leading-relaxed">Acepta links de Google Meet, Zoom, Microsoft Teams, Whereby o cualquier sala virtual. Si subes una resolución que mencione la audiencia, la IA detecta el link automáticamente.</p>
               </div>
             </section>
           )}
@@ -1188,7 +1192,11 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
                       : 'border-white/[0.08] bg-brand-black text-brand-accent hover:border-white/[0.15] hover:bg-white/[0.04]'
                   }`}
                 >
-                  <Bot className="h-3.5 w-3.5" />
+                  {activeAssistant?.avatarUrl ? (
+                    <img src={activeAssistant.avatarUrl} alt="" className="h-3.5 w-3.5 rounded-full object-cover" />
+                  ) : (
+                    <Bot className="h-3.5 w-3.5" />
+                  )}
                   <span className="max-w-[100px] truncate">{activeAssistant ? activeAssistant.name : 'General'}</span>
                   <ChevronDown className={`h-3 w-3 transition-transform duration-200 ${showAssistantMenu ? 'rotate-180' : ''}`} />
                 </button>
@@ -1231,7 +1239,11 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
                             <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
                               activeAssistant?.id === a.id ? 'bg-brand-gold/20' : 'bg-white/[0.05]'
                             }`}>
-                              <Bot className="h-3.5 w-3.5" />
+                              {a.avatarUrl ? (
+                                <img src={a.avatarUrl} alt="" className="h-full w-full object-cover rounded-lg" />
+                              ) : (
+                                <Bot className="h-3.5 w-3.5" />
+                              )}
                             </div>
                             <div className="min-w-0 flex-1">
                               <p className="font-semibold truncate">{a.name}</p>

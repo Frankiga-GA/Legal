@@ -21,7 +21,7 @@ import {
   FileText,
   Lock,
   Mail,
-  Scale,
+
   ShieldCheck,
   Sparkles,
   User,
@@ -115,6 +115,13 @@ const LoginPage = ({ onLogin, onBack }) => {
 
         const result = await signUpWithEmail({ email, password, fullName, dni, company });
         
+        // Si el usuario ya existe en Supabase, retorna user con identities vacio y session null
+        if (result.user && (!result.user.identities || result.user.identities.length === 0)) {
+          setError('Este correo ya está registrado en LUSTI. Por favor, inicia sesión con tu contraseña o recupérala si la olvidaste.');
+          setIsSubmitting(false);
+          return;
+        }
+
         // Si result.session es null, significa que Supabase requiere confirmacion de email
         if (!result.session) {
           setNotice('Te enviamos un código de 6 dígitos al correo. Ingrésalo para verificar tu cuenta.');
@@ -233,7 +240,7 @@ const LoginPage = ({ onLogin, onBack }) => {
   return (
     <div className="min-h-screen overflow-hidden bg-brand-black font-sans text-brand-ivory">
       <div className="grid min-h-screen lg:grid-cols-[0.92fr_1.08fr]">
-        <section className="relative flex flex-col justify-center border-r border-white/[0.06] bg-gradient-to-br from-brand-black via-brand-black to-slate-950 px-6 py-8 sm:px-10 lg:px-16 xl:px-24">
+        <section className="relative flex flex-col justify-center border-r border-white/[0.06] bg-brand-black px-6 py-8 sm:px-10 lg:px-16 xl:px-24">
           <div className="mx-auto w-full max-w-md">
             <button
               onClick={onBack}
@@ -244,8 +251,9 @@ const LoginPage = ({ onLogin, onBack }) => {
             </button>
 
             <div className="mb-8 flex items-center gap-4">
-              <div className="rounded-lg bg-brand-gold p-3 text-brand-black">
-                {isRegistering ? <UserPlus className="h-5 w-5" /> : <ShieldCheck className="h-5 w-5" />}
+              <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/[0.1] bg-white p-1 shadow-md">
+                <img src="/logo.jpg" alt="LUSTI" className="h-full w-full object-contain" />
+
               </div>
               <div>
                 <p className="font-serif text-2xl font-bold tracking-tight">LUSTI</p>
@@ -487,28 +495,28 @@ const LoginPage = ({ onLogin, onBack }) => {
           </div>
         </section>
 
-        <section className="relative hidden overflow-hidden lg:block">
+        <section className="relative hidden overflow-hidden lg:block login-hero-showcase">
           <img
             src="/Lega2.jpeg"
             alt="Firma legal usando LUSTI"
             loading="lazy"
-            className="absolute inset-0 h-full w-full object-cover animate-image-zoom"
+            className="absolute inset-0 h-full w-full object-cover opacity-85 animate-image-zoom"
           />
-          <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/65 to-slate-950/25"></div>
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-slate-950/25"></div>
+          <div className="absolute inset-0 bg-gradient-to-r from-slate-950/50 via-slate-950/25 to-transparent"></div>
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/60 via-transparent to-transparent"></div>
 
           <div className="relative z-10 flex h-full flex-col justify-between p-12 xl:p-16">
             <div className="flex items-center justify-between">
-              <div className="inline-flex items-center gap-3 rounded-full border border-blue-500/25 bg-blue-500/10 px-4 py-2">
-                <Scale className="h-4 w-4 text-blue-400" />
+              <div className="inline-flex items-center gap-3 rounded-full border border-blue-400/30 bg-black/50 px-4 py-2 backdrop-blur-md">
+                <img src="/logo.jpg" alt="LUSTI" className="h-4 w-4 rounded-full object-cover" />
                 <span className="text-[10px] font-bold uppercase tracking-[0.22em] text-blue-400">Legal Intelligence</span>
               </div>
-              <span className="rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300">
+              <span className="rounded-full border border-emerald-400/30 bg-black/50 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300 backdrop-blur-md">
                 Workspace activo
               </span>
             </div>
 
-            <div className="max-w-2xl rounded-2xl border border-white/[0.08] bg-brand-black/20 p-8 shadow-2xl backdrop-blur-md">
+            <div className="max-w-2xl rounded-2xl border border-white/15 bg-brand-black/60 p-8 shadow-2xl backdrop-blur-md hero-glass-card">
               <h3 className="text-5xl font-serif font-medium leading-tight text-white drop-shadow-lg">
                 Expedientes, documentos y plazos listos para decidir mejor.
               </h3>
@@ -641,10 +649,10 @@ const evaluatePasswordStrength = (pwd = '') => {
 };
 
 const Signal = ({ icon: Icon, label, value }) => (
-  <div className="rounded-lg border border-white/[0.08] bg-brand-black/60 p-4">
-    <Icon className="mb-4 h-5 w-5 text-brand-gold" />
-    <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-brand-accent/45">{label}</p>
-    <p className="mt-2 text-sm font-semibold text-brand-ivory">{value}</p>
+  <div className="rounded-xl border border-white/15 bg-brand-black/70 p-4 backdrop-blur-md hero-signal-card">
+    <Icon className="mb-4 h-5 w-5 text-amber-400" />
+    <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-300 hero-signal-label">{label}</p>
+    <p className="mt-2 text-sm font-semibold text-white hero-signal-value">{value}</p>
   </div>
 );
 

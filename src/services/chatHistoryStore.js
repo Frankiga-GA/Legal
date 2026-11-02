@@ -85,49 +85,193 @@ export const clearCaseChats = async (caseId) => {
 };
 
 // =============================================================================
-// Chat IA global (standalone, no atado a un expediente)
+// Chat IA global (standalone, no atado a un expediente) con gestión de sesiones
 // =============================================================================
-// El historial se particiona por (user_id, assistant_id). assistant_id == null
-// representa el chat libre sin asistente.
+// Cada sesión representa una conversación independiente (tipo ChatGPT).
+// El historial se particiona en Supabase mediante (user_id, assistant_id::session_id).
 // =============================================================================
 
 const GLOBAL_TABLE = 'global_chats';
+const SESSION_PREFIX = 'lusti_chat_sessions_';
 
-const normalizeAssistantId = (id) => (id == null || id === '' ? null : String(id));
+const getSessionKey = (assistantId) => {
+  const aid = assistantId == null || assistantId === '' ? 'general' : String(assistantId);
+  return `${SESSION_PREFIX}${aid}`;
+};
 
-export const loadGlobalChats = async (assistantId = null) => {
-  if (!canUseChatHistory()) return { messages: [], error: null, skipped: true };
+export const normalizeAssistantId = (id, sessionId = null) => {
+  if (id == null || id === '') {
+    return sessionId ? `general::${sessionId}` : null;
+  }
+  return sessionId ? `${id}::${sessionId}` : String(id);
+};
+
+export const listGlobalChatSessions = (assistantId = null) => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(getSessionKey(assistantId));
+    let sessions = raw ? JSON.parse(raw) : [];
+    if (!sessions.length) {
+      const initial = {
+        id: `sess_${Date.now()}`,
+        title: 'Nueva consulta',
+        assistantId: assistantId || null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      sessions = [initial];
+      localStorage.setItem(getSessionKey(assistantId), JSON.stringify(sessions));
+    }
+    return sessions;
+  } catch (err) {
+    console.error('Error al leer sesiones:', err);
+    return [];
+  }
+};
+
+export const createGlobalChatSession = (assistantId = null, title = 'Nueva consulta') => {
+  const sessions = listGlobalChatSessions(assistantId);
+  const newSession = {
+    id: `sess_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+    title,
+    assistantId: assistantId || null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const updated = [newSession, ...sessions];
+  try {
+    localStorage.setItem(getSessionKey(assistantId), JSON.stringify(updated));
+  } catch (err) {
+    console.error(err);
+  }
+  return newSession;
+};
+
+export const updateGlobalChatSession = (assistantId = null, sessionId, patch = {}) => {
+  const sessions = listGlobalChatSessions(assistantId);
+  const updated = sessions.map((s) => (s.id === sessionId ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s));
+  try {
+    localStorage.setItem(getSessionKey(assistantId), JSON.stringify(updated));
+  } catch (err) {
+    console.error(err);
+  }
+  return updated;
+};
+
+export const deleteGlobalChatSession = async (assistantId = null, sessionId) => {
+  const sessions = listGlobalChatSessions(assistantId);
+  const updated = sessions.filter((s) => s.id !== sessionId);
+  try {
+    localStorage.setItem(getSessionKey(assistantId), JSON.stringify(updated));
+    localStorage.removeItem(`lusti_local_msgs_${normalizeAssistantId(assistantId, sessionId) || 'general'}`);
+  } catch (err) {
+    console.error(err);
+  }
+  await clearGlobalChats(assistantId, sessionId);
+  return updated;
+};
+
+export const loadGlobalChats = async (assistantId = null, sessionId = null) => {
+  const localKey = `lusti_local_msgs_${normalizeAssistantId(assistantId, sessionId) || 'general'}`;
+  let localMsgs = [];
+  try {
+    const raw = localStorage.getItem(localKey);
+    if (raw) localMsgs = JSON.parse(raw);
+  } catch {}
+
+  if (!canUseChatHistory()) return { messages: localMsgs, error: null, skipped: true };
   const userId = await getCurrentUserId();
-  if (!userId) return { messages: [], error: null, skipped: true };
+  if (!userId) return { messages: localMsgs, error: null, skipped: true };
 
-  const normalized = normalizeAssistantId(assistantId);
+  const normalized = normalizeAssistantId(assistantId, sessionId);
   let query = supabase
     .from(GLOBAL_TABLE)
     .select('id, role, content, created_at')
     .eq('user_id', userId)
     .order('created_at', { ascending: true });
-  query = normalized === null
-    ? query.is('assistant_id', null)
-    : query.eq('assistant_id', normalized);
+
+  if (normalized === null) {
+    query = query.is('assistant_id', null);
+  } else {
+    query = query.eq('assistant_id', normalized);
+  }
 
   const { data, error } = await query;
-  if (error) return { messages: [], error, skipped: false };
+  if (error) return { messages: localMsgs, error, skipped: false };
+
+  // Fallback para mensajes legacy creados antes de sesiones
+  if ((!data || data.length === 0) && sessionId) {
+    const legacyNormalized = normalizeAssistantId(assistantId, null);
+    let legacyQuery = supabase
+      .from(GLOBAL_TABLE)
+      .select('id, role, content, created_at')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: true });
+    legacyQuery = legacyNormalized === null ? legacyQuery.is('assistant_id', null) : legacyQuery.eq('assistant_id', legacyNormalized);
+    const { data: legacyData } = await legacyQuery;
+    if (legacyData && legacyData.length > 0) {
+      return {
+        messages: legacyData.map((row) => ({
+          id: row.id,
+          role: row.role,
+          content: row.content,
+          created_at: row.created_at,
+        })),
+        error: null,
+        skipped: false,
+      };
+    }
+  }
+
+  const resultMessages = (data || []).map((row) => ({
+    id: row.id,
+    role: row.role,
+    content: row.content,
+    created_at: row.created_at,
+  }));
+
+  if (resultMessages.length > 0) {
+    try {
+      localStorage.setItem(localKey, JSON.stringify(resultMessages));
+    } catch {}
+  }
+
   return {
-    messages: (data || []).map((row) => ({
-      id: row.id,
-      role: row.role,
-      content: row.content,
-      created_at: row.created_at,
-    })),
+    messages: resultMessages.length > 0 ? resultMessages : localMsgs,
     error: null,
     skipped: false,
   };
 };
 
-export const saveGlobalChat = async (assistantId, role, content) => {
-  if (!canUseChatHistory() || !content) {
+export const saveGlobalChat = async (assistantId, role, content, sessionId = null) => {
+  if (!content) {
     return { error: null, skipped: true };
   }
+  const normalized = normalizeAssistantId(assistantId, sessionId);
+  const localKey = `lusti_local_msgs_${normalized || 'general'}`;
+
+  try {
+    const raw = localStorage.getItem(localKey);
+    const msgs = raw ? JSON.parse(raw) : [];
+    msgs.push({ id: `local_${Date.now()}`, role, content, created_at: new Date().toISOString() });
+    localStorage.setItem(localKey, JSON.stringify(msgs));
+  } catch {}
+
+  // Auto-titular la sesión con la primera pregunta
+  if (role === 'user' && sessionId) {
+    try {
+      const sessions = listGlobalChatSessions(assistantId);
+      const current = sessions.find((s) => s.id === sessionId);
+      if (current && (current.title === 'Nueva consulta' || current.title === 'Nueva conversación')) {
+        const cleanTitle = content.split('\n')[0].replace(/[#*`_~]/g, '').trim().slice(0, 36);
+        if (cleanTitle) {
+          updateGlobalChatSession(assistantId, sessionId, { title: cleanTitle });
+        }
+      }
+    } catch {}
+  }
+
+  if (!canUseChatHistory()) return { error: null, skipped: true };
   const userId = await getCurrentUserId();
   if (!userId) return { error: null, skipped: true };
 
@@ -135,7 +279,7 @@ export const saveGlobalChat = async (assistantId, role, content) => {
     .from(GLOBAL_TABLE)
     .insert({
       user_id: userId,
-      assistant_id: normalizeAssistantId(assistantId),
+      assistant_id: normalized,
       role,
       content,
     });
@@ -143,12 +287,17 @@ export const saveGlobalChat = async (assistantId, role, content) => {
   return { error, skipped: false };
 };
 
-export const clearGlobalChats = async (assistantId = null) => {
+export const clearGlobalChats = async (assistantId = null, sessionId = null) => {
+  const normalized = normalizeAssistantId(assistantId, sessionId);
+  const localKey = `lusti_local_msgs_${normalized || 'general'}`;
+  try {
+    localStorage.removeItem(localKey);
+  } catch {}
+
   if (!canUseChatHistory()) return { error: null, skipped: true };
   const userId = await getCurrentUserId();
   if (!userId) return { error: null, skipped: true };
 
-  const normalized = normalizeAssistantId(assistantId);
   let query = supabase
     .from(GLOBAL_TABLE)
     .delete()

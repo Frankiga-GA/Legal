@@ -17,11 +17,11 @@ const ICONS = {
 };
 
 const TONES = {
-  constitution: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
-  law: 'border-sky-500/30 bg-sky-500/10 text-sky-200',
-  decree: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200',
-  jurisprudence: 'border-purple-500/30 bg-purple-500/10 text-purple-200',
-  resolution: 'border-purple-500/30 bg-purple-500/10 text-purple-200',
+  constitution: 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200',
+  law: 'border-sky-500/30 bg-sky-500/10 text-sky-800 dark:text-sky-200',
+  decree: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200',
+  jurisprudence: 'border-purple-500/30 bg-purple-500/10 text-purple-800 dark:text-purple-200',
+  resolution: 'border-purple-500/30 bg-purple-500/10 text-purple-800 dark:text-purple-200',
 };
 
 const TYPE_LABELS = {
@@ -67,7 +67,7 @@ const CitationBadge = ({ citation, compact = false }) => {
       <button
         type="button"
         onClick={handleCopy}
-        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-white/15"
+        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-black/10 dark:hover:bg-white/15"
         aria-label={`Copiar ${citation.label}`}
         title="Copiar"
       >

@@ -327,8 +327,14 @@ const ElPeruano = () => {
 
         <section className="flex flex-wrap gap-2">
           <button onClick={() => setImpactFilter('Todas')} className={`rounded-lg px-5 py-2 text-[10px] font-bold uppercase tracking-[0.16em] transition-colors ${impactFilter === 'Todas' ? 'bg-white text-brand-black' : 'bg-white/[0.05] text-brand-ivory/60 hover:bg-white/[0.1]'}`}>Todas</button>
-          <button onClick={() => setImpactFilter('Rojas')} className={`rounded-lg px-5 py-2 text-[10px] font-bold uppercase tracking-[0.16em] transition-colors ${impactFilter === 'Rojas' ? 'bg-red-500 text-white' : 'bg-red-500/10 text-red-400 hover:bg-red-500/20'}`}>🔴 Rojas (Mis Casos)</button>
-          <button onClick={() => setImpactFilter('Amarillas')} className={`rounded-lg px-5 py-2 text-[10px] font-bold uppercase tracking-[0.16em] transition-colors ${impactFilter === 'Amarillas' ? 'bg-amber-500 text-white' : 'bg-amber-500/10 text-amber-400 hover:bg-amber-500/20'}`}>🟡 Amarillas (Mi Rubro)</button>
+          <button onClick={() => setImpactFilter('Rojas')} className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-[10px] font-bold uppercase tracking-[0.16em] transition-colors ${impactFilter === 'Rojas' ? 'bg-red-500 text-white' : 'bg-red-500/10 text-red-400 hover:bg-red-500/20'}`}>
+            <span className="h-2 w-2 rounded-full bg-red-400" />
+            <span>Rojas (Mis Casos)</span>
+          </button>
+          <button onClick={() => setImpactFilter('Amarillas')} className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-[10px] font-bold uppercase tracking-[0.16em] transition-colors ${impactFilter === 'Amarillas' ? 'bg-amber-500 text-white' : 'bg-amber-500/10 text-amber-400 hover:bg-amber-500/20'}`}>
+            <span className="h-2 w-2 rounded-full bg-amber-400" />
+            <span>Amarillas (Mi Rubro)</span>
+          </button>
         </section>
 
         <div className="flex flex-col gap-2 px-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-brand-accent/40 md:flex-row md:items-center md:justify-between">
@@ -465,14 +471,21 @@ const RegistryCard = ({ item, cases, onSave, onLink, isSaved, autoAnalysis }) =>
       Analizando IA
     </span>
   ) : autoAnalysis?.status === 'done' && autoAnalysis.analysis ? (
-    <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[9px] font-bold uppercase tracking-[0.14em] ${
+    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[9px] font-bold uppercase tracking-[0.14em] ${
       autoAnalysis.analysis.impact_level === 'rojo' ? 'border-red-400/25 bg-red-500/10 text-red-300' :
       autoAnalysis.analysis.impact_level === 'amarillo' ? 'border-amber-400/25 bg-amber-500/10 text-amber-300' :
       'border-emerald-400/25 bg-emerald-500/10 text-emerald-300'
     }`}>
-      {autoAnalysis.analysis.impact_level === 'rojo' ? '🔴 Impacto Directo' :
-       autoAnalysis.analysis.impact_level === 'amarillo' ? '🟡 Relevante' :
-       '🟢 Analizado'}
+      <span className={`h-1.5 w-1.5 rounded-full ${
+        autoAnalysis.analysis.impact_level === 'rojo' ? 'bg-red-400' :
+        autoAnalysis.analysis.impact_level === 'amarillo' ? 'bg-amber-400' :
+        'bg-emerald-400'
+      }`} />
+      <span>
+        {autoAnalysis.analysis.impact_level === 'rojo' ? 'Impacto Directo' :
+         autoAnalysis.analysis.impact_level === 'amarillo' ? 'Relevante' :
+         'Analizado'}
+      </span>
     </span>
   ) : autoAnalysis?.status === 'error' ? (
     <span className="inline-flex items-center gap-1 rounded-full border border-red-400/20 bg-red-500/10 px-2.5 py-1 text-[9px] font-bold uppercase tracking-[0.14em] text-red-300">

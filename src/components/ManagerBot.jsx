@@ -22,7 +22,9 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Upload,
   X,
+  Folder,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { generateMagicPrompt } from '../services/geminiService';
@@ -39,6 +41,7 @@ import {
   listSavedPrompts,
   updateAssistant,
   updateSavedPrompt,
+  uploadAssistantAvatar,
 } from '../services/personalizationStore';
 
 const SPECIALTY_OPTIONS = [
@@ -77,6 +80,7 @@ const emptyAssistant = {
   description: '',
   systemPrompt: '',
   specialty: 'General',
+  avatarUrl: '',
 };
 
 const emptyPrompt = {
@@ -543,7 +547,13 @@ const ManagerBot = ({ onUseInChat }) => {
                 return;
               }
               const ok = await onUseInChat({
-                assistant: { id: item.id, name: item.name, systemPrompt: item.systemPrompt },
+                assistant: {
+                  id: item.id,
+                  name: item.name,
+                  systemPrompt: item.systemPrompt,
+                  avatarUrl: item.avatarUrl,
+                  specialty: item.specialty,
+                },
               });
               if (ok) flash('ok', `Asistente "${item.name}" activado en el chat.`);
             }}
@@ -637,7 +647,7 @@ const ManagerBot = ({ onUseInChat }) => {
                     if (isFolder) {
                       return (
                         <button key={item.id} onClick={() => openDriveFolder(item)} className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm text-brand-accent hover:bg-white/[0.04]">
-                          <span className="text-base">📁</span>
+                          <Folder className="h-4 w-4 text-brand-gold shrink-0" />
                           <span className="truncate text-left">{item.name}</span>
                         </button>
                       );
@@ -650,7 +660,7 @@ const ManagerBot = ({ onUseInChat }) => {
                           selectedDriveFile?.id === item.id ? 'bg-brand-gold/10 text-brand-ivory border border-brand-gold/30' : 'text-brand-accent hover:bg-white/[0.04] border border-transparent'
                         }`}
                       >
-                        <span className="text-base shrink-0">{item.mimeType === 'application/pdf' ? '📄' : '📝'}</span>
+                        <FileText className="h-4 w-4 text-brand-accent shrink-0" />
                         <span className="truncate text-left">{item.name}</span>
                       </button>
                     );
@@ -693,7 +703,7 @@ const AssistantsList = ({ items, onEdit, onDelete, onCreate, onUse }) => {
     );
   }
   return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+    <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
       {items.map((item) => {
         const specUi = SPECIALTY_UI[item.specialty] || SPECIALTY_UI.General;
         const Icon = specUi.icon;
@@ -701,73 +711,95 @@ const AssistantsList = ({ items, onEdit, onDelete, onCreate, onUse }) => {
         return (
           <article
             key={item.id}
-            className={`group relative flex flex-col overflow-hidden rounded-2xl border border-white/[0.05] bg-white/[0.015] p-5 transition-all duration-300 ${specUi.border} hover:shadow-lg hover:-translate-y-0.5`}
+            className={`group relative flex flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-brand-dark transition-all duration-300 ${specUi.border} hover:shadow-2xl hover:-translate-y-1`}
           >
-            {/* Fondo gradiente sutil basado en la especialidad */}
-            <div className={`absolute inset-0 bg-gradient-to-br opacity-0 transition-opacity duration-300 group-hover:opacity-100 ${specUi.gradient}`} />
-            
-            <div className="relative flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${specUi.bg} transition-transform duration-300 group-hover:scale-110`}>
-                  <Icon className={`h-5 w-5 ${specUi.color}`} />
+            {/* Mitad superior: Imagen / Avatar grande del Asistente (ocupa la mitad de la tarjeta) */}
+            <div className="relative w-full h-52 sm:h-56 overflow-hidden bg-white/[0.02] flex items-center justify-center shrink-0">
+              {item.avatarUrl ? (
+                <img
+                  src={item.avatarUrl}
+                  alt={item.name}
+                  className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                />
+              ) : (
+                <div className={`flex h-full w-full items-center justify-center ${specUi.bg} transition-transform duration-500 group-hover:scale-105`}>
+                  <Icon className={`h-16 w-16 ${specUi.color} opacity-80`} />
                 </div>
-                <div>
-                  <h3 className="truncate text-sm font-semibold text-brand-ivory transition-colors group-hover:text-white">
+              )}
+            </div>
+
+            {/* Mitad inferior: Información y botones */}
+            <div className="relative flex flex-col flex-1 p-5">
+              {/* Fondo gradiente de hover sutil */}
+              <div className={`pointer-events-none absolute inset-0 bg-gradient-to-b opacity-0 transition-opacity duration-300 group-hover:opacity-100 ${specUi.gradient}`} />
+
+              <div className="relative z-10 flex flex-col flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="truncate text-base font-serif font-semibold text-brand-ivory transition-colors group-hover:text-brand-gold" title={item.name}>
                     {item.name}
                   </h3>
-                  <span className={`mt-1 inline-block rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${specUi.bg} ${specUi.color}`}>
+                  <span className={`shrink-0 inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider border border-current/25 shadow-xs ${specUi.bg} ${specUi.color}`}>
+                    <Icon className="h-3 w-3" />
                     {item.specialty || 'General'}
                   </span>
                 </div>
+
+                <p className="mt-2 line-clamp-3 text-xs font-light leading-relaxed text-brand-accent">
+                  {item.description || 'Sin descripción'}
+                </p>
+
+                {item.systemPrompt ? (
+                  <details className="mt-3 text-[11px] font-light text-brand-accent/70">
+                    <summary className="cursor-pointer text-brand-accent hover:text-brand-ivory transition-colors">
+                      Ver instrucciones
+                    </summary>
+                    <pre className="mt-2 max-h-28 overflow-y-auto rounded-lg border border-white/[0.05] bg-brand-black/80 p-3 whitespace-pre-wrap text-[11px] text-brand-accent/80 shadow-inner">
+                      {item.systemPrompt}
+                    </pre>
+                  </details>
+                ) : null}
+
+                {/* Acciones al fondo */}
+                <div className="mt-auto pt-3 border-t border-white/[0.06] flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => onEdit(item)}
+                      className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-brand-accent transition-colors hover:bg-white/[0.05] hover:text-brand-ivory"
+                      title="Editar asistente"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      Editar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDelete(item.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-red-400/80 transition-colors hover:bg-red-500/10 hover:text-red-300"
+                      title="Eliminar asistente"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Borrar
+                    </button>
+                  </div>
+
+                  {onUse ? (
+                    <button
+                      type="button"
+                      onClick={() => onUse(item)}
+                      className="w-full rounded-xl bg-brand-gold py-2 px-4 text-xs font-bold text-brand-black transition-all hover:opacity-90 shadow-sm active:scale-[0.99] text-center"
+                    >
+                      Usar
+                    </button>
+                  ) : null}
+                </div>
               </div>
             </div>
-            
-            <p className="relative mt-4 line-clamp-2 text-xs font-light leading-relaxed text-brand-accent/80">
-              {item.description || 'Sin descripcion'}
-            </p>
-            
-            {item.systemPrompt ? (
-              <details className="relative mt-3 text-[11px] font-light text-brand-accent/70 z-10">
-                <summary className="cursor-pointer text-brand-accent hover:text-brand-ivory transition-colors">
-                  Ver instrucciones
-                </summary>
-                <pre className="mt-2 max-h-32 overflow-y-auto rounded-lg border border-white/[0.05] bg-brand-black/80 p-3 whitespace-pre-wrap text-[11px] text-brand-accent/80 shadow-inner">
-                  {item.systemPrompt}
-                </pre>
-              </details>
-            ) : null}
-            
-            <div className="relative mt-auto flex items-center justify-end gap-2 border-t border-white/[0.05] pt-4 mt-4 z-10">
-              {onUse ? (
-                <button
-                  type="button"
-                  onClick={() => onUse(item)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-brand-gold/30 bg-brand-gold/10 px-2.5 py-1.5 text-xs font-semibold text-brand-gold transition-colors hover:bg-brand-gold/20"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Usar
-                </button>
-              ) : null}
-            <button
-              type="button"
-              onClick={() => onEdit(item)}
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-brand-accent transition-colors hover:bg-white/[0.05] hover:text-brand-ivory"
-            >
-              <Edit3 className="h-3.5 w-3.5" />
-              Editar
-            </button>
-            <button
-              type="button"
-              onClick={() => onDelete(item.id)}
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-red-400/80 transition-colors hover:bg-red-500/10 hover:text-red-300"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Eliminar
-            </button>
-          </div>
-        </article>
-      );
-    })}
+          </article>
+        );
+      })}
     </div>
   );
 };
@@ -796,7 +828,7 @@ const PromptsList = ({ items, onEdit, onDelete, onCopy, onCreate, onUse }) => {
       {items.map((item) => (
         <article
           key={item.id}
-          className="group flex flex-col rounded-2xl border border-white/[0.05] bg-white/[0.015] p-5 transition-colors hover:border-brand-gold/30"
+          className="group flex flex-col rounded-2xl border border-white/[0.08] bg-brand-dark p-5 transition-all duration-300 hover:border-brand-gold/30 hover:shadow-lg hover:-translate-y-0.5"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
@@ -857,12 +889,41 @@ const AssistantForm = ({ initial, editingId, onClose, onSave, prompts }) => {
     description: initial.description || '',
     systemPrompt: initial.systemPrompt || '',
     specialty: initial.specialty || 'General',
+    avatarUrl: initial.avatarUrl || '',
   });
   const [error, setError] = useState('');
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const [showUrlInput, setShowUrlInput] = useState(false);
   const [showPromptPicker, setShowPromptPicker] = useState(false);
   const [showMagicInput, setShowMagicInput] = useState(false);
   const [magicGoal, setMagicGoal] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
+
+  const handleAvatarFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('Por favor selecciona una imagen válida (PNG, JPG, WebP).');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error('La imagen no debe superar los 5MB.');
+      return;
+    }
+    setIsUploadingAvatar(true);
+    const loadingToast = toast.loading('Procesando imagen...');
+    try {
+      const avatarUrl = await uploadAssistantAvatar(file);
+      update('avatarUrl', avatarUrl);
+      toast.dismiss(loadingToast);
+      toast.success('Imagen lista.');
+    } catch (err) {
+      toast.dismiss(loadingToast);
+      toast.error('Error al procesar la imagen: ' + (err?.message || 'Error'));
+    } finally {
+      setIsUploadingAvatar(false);
+    }
+  };
 
   const handleGenerateMagic = async () => {
     if (!magicGoal.trim()) {
@@ -915,6 +976,79 @@ const AssistantForm = ({ initial, editingId, onClose, onSave, prompts }) => {
             options={SPECIALTY_OPTIONS.map((option) => ({ value: option, label: option }))}
           />
         </FormField>
+        <div className="space-y-2">
+          <span className="text-xs font-semibold uppercase tracking-wider text-brand-accent">
+            Imagen o avatar personalizado
+          </span>
+          <div className="flex items-center gap-4 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+            <div className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-white/[0.1] bg-white/[0.03] shadow-md">
+              {form.avatarUrl ? (
+                <img
+                  src={form.avatarUrl}
+                  alt="Avatar"
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                (() => {
+                  const spec = SPECIALTY_UI[form.specialty] || SPECIALTY_UI.General;
+                  const SpecIcon = spec.icon;
+                  return <SpecIcon className={`h-8 w-8 ${spec.color}`} />;
+                })()
+              )}
+            </div>
+
+            <div className="flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-brand-gold/30 bg-brand-gold/10 px-3 py-1.5 text-xs font-semibold text-brand-gold transition-colors hover:bg-brand-gold/20">
+                  <Upload className="h-3.5 w-3.5" />
+                  {isUploadingAvatar ? 'Procesando...' : form.avatarUrl ? 'Cambiar imagen' : 'Subir imagen'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    disabled={isUploadingAvatar}
+                    onChange={handleAvatarFile}
+                  />
+                </label>
+
+                {form.avatarUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => update('avatarUrl', '')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/20"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Quitar foto
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowUrlInput(!showUrlInput)}
+                    className="text-xs text-brand-accent hover:text-brand-ivory transition-colors"
+                  >
+                    {showUrlInput ? 'Ocultar URL' : 'O pegar URL'}
+                  </button>
+                )}
+              </div>
+
+              {showUrlInput && (
+                <input
+                  type="url"
+                  value={form.avatarUrl.startsWith('data:') ? '' : form.avatarUrl}
+                  onChange={(e) => update('avatarUrl', e.target.value)}
+                  placeholder="https://ejemplo.com/avatar.png"
+                  className="w-full rounded-lg border border-white/[0.08] bg-white/[0.02] px-3 py-1.5 text-xs text-brand-ivory outline-none placeholder:text-brand-accent/40 focus:border-brand-gold/40"
+                />
+              )}
+
+              <p className="text-[11px] font-light text-brand-accent/60">
+                {form.avatarUrl
+                  ? 'Imagen lista. Se mostrará en la tarjeta del asistente y en el chat.'
+                  : 'Sube una foto personalizada (PNG, JPG o WebP) o se usará el icono de la materia seleccionada.'}
+              </p>
+            </div>
+          </div>
+        </div>
         <FormField label="Descripcion breve" hint="Una linea que explique cuando usar este asistente.">
           <input
             type="text"

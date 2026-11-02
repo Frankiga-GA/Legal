@@ -189,6 +189,8 @@ class ChatRequest(BaseModel):
     file_name: str | None = None
     file_type: str | None = None
     file_text: str | None = None
+    provider: str | None = None
+    model: str | None = None
 
 
 class ChatResponse(BaseModel):
@@ -218,6 +220,8 @@ class RawAskRequest(BaseModel):
     history: list[dict[str, str]] | None = None
     file_name: str | None = None
     file_text: str | None = None
+    provider: str | None = None
+    model: str | None = None
 
 
 class RawAskResponse(BaseModel):
@@ -272,7 +276,7 @@ def _extract_text_from_image(content_bytes: bytes, mime_type: str) -> str:
         "Content-Type": "application/json",
     }
     
-    vision_models = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-1.5-flash"]
+    vision_models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash"]
     last_err = ""
 
     for model_name in vision_models:
@@ -322,7 +326,7 @@ def _read_text_from_upload(upload: UploadFile) -> str:
         text = ""
         try:
             with pdfplumber.open(io.BytesIO(content)) as pdf:
-                pages = [page.extract_text() or "" for page in pdf.pages[:25]]
+                pages = [page.extract_text() or "" for page in pdf.pages[:150]]
             text = "\n\n".join(part.strip() for part in pages if part.strip()).strip()
         except Exception as e:
             print(f"pdfplumber exception: {e}")
@@ -422,33 +426,57 @@ async def _ask_gemini(
     history: list[dict[str, str]] | None = None,
     file_name: str | None = None,
     file_text: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
 ) -> str:
-    """Llama a Groq (OpenAI-compatible) usando GROQ_API_KEY."""
+    """Llama a Groq o Bluesminds (OpenAI-compatible) según el proveedor seleccionado."""
     import httpx
     from typing import Any
 
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key:
-        raise RuntimeError("GROQ_API_KEY no esta configurada en el backend.")
+    selected_provider = (provider or "").lower().strip()
+    is_bluesminds = selected_provider == "bluesminds" or (model and ("nemotron" in model or "bluesminds" in model))
 
-    model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-    url = "https://api.groq.com/openai/v1/chat/completions"
+    bluesminds_key = os.getenv("BLUESMINDS_API_KEY")
+    bluesminds_url = f"{os.getenv('BLUESMINDS_BASE_URL', 'https://api.bluesminds.com/v1').rstrip('/')}/chat/completions"
+    
+    groq_key = os.getenv("GROQ_API_KEY")
+    groq_url = "https://api.groq.com/openai/v1/chat/completions"
 
+    # Inyección del archivo completo sin el corte previo de 10,000 caracteres
     if file_text and file_text.strip():
-        max_file_chars = 10000
-        truncated = file_text.strip()
-        if len(truncated) > max_file_chars:
-            truncated = truncated[:max_file_chars] + "\n\n[...texto truncado por limite de contexto...]"
+        max_file_chars = 250000  # Soporta hasta 60-80 páginas de expediente
+        clean_file = file_text.strip()
+        if len(clean_file) > max_file_chars:
+            clean_file = clean_file[:max_file_chars] + "\n\n[...texto truncado al límite de 250,000 caracteres...]"
         file_block = (
             f"Archivo adjunto: {file_name or 'documento'}\n"
             f"--- INICIO DEL ARCHIVO ---\n"
-            f"{truncated}\n"
+            f"{clean_file}\n"
             f"--- FIN DEL ARCHIVO ---\n\n"
         )
         prompt_text = file_block + prompt_text
 
-    if len(prompt_text) > 12000:
-        prompt_text = prompt_text[:12000] + "\n\n[...texto truncado para procesar respuesta...]"
+    if len(prompt_text) > 300000:
+        prompt_text = prompt_text[:300000] + "\n\n[...prompt truncado al límite de 300,000 caracteres...]"
+
+    # Construir lista de intentos ordenados
+    attempts: list[dict[str, Any]] = []
+    if is_bluesminds or len(prompt_text) > 22000:
+        # Documentos grandes o selección explícita: Bluesminds tiene cuota ilimitada
+        if bluesminds_key:
+            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 2500})
+            attempts.append({"name": "Bluesminds Nemotron 550B (Reintento)", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 2000})
+        if groq_key and len(prompt_text) <= 22000:
+            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 2500})
+    else:
+        if groq_key:
+            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 2500})
+            attempts.append({"name": "Groq Qwen 27B", "url": groq_url, "key": groq_key, "model": "qwen/qwen3.8-27b", "max_tokens": 2000})
+        if bluesminds_key:
+            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 2500})
+
+    if not attempts:
+        raise RuntimeError("No hay proveedores de IA configurados (se requiere GROQ_API_KEY o BLUESMINDS_API_KEY).")
 
     messages: list[dict[str, str]] = []
     if system_prompt and system_prompt.strip():
@@ -464,51 +492,58 @@ async def _ask_gemini(
 
     messages.append({"role": "user", "content": prompt_text})
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-
-    models_to_try = [model, "qwen/qwen3.8-27b", "allam-2-7b"]
     last_error_text = ""
-    
-    for current_model in models_to_try:
+    for attempt in attempts:
+        attempt_name = attempt["name"]
+        target_url = attempt["url"]
+        api_key = attempt["key"]
+        current_model = attempt["model"]
+        target_max_tokens = min(max_output_tokens, attempt.get("max_tokens", 2500))
+
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+
         payload: dict[str, Any] = {
             "model": current_model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": min(max_output_tokens, 2048),
+            "max_tokens": target_max_tokens,
             "top_p": 0.9,
         }
         if response_json:
             payload["response_format"] = {"type": "json_object"}
 
         try:
-            async with httpx.AsyncClient(timeout=90) as client:
-                response = await client.post(url, json=payload, headers=headers)
+            async with httpx.AsyncClient(timeout=110) as client:
+                response = await client.post(target_url, json=payload, headers=headers)
 
             if response.status_code == 200:
                 data = response.json()
                 choices = data.get("choices") or []
                 if not choices:
-                    raise RuntimeError(f"Groq devolvio respuesta vacia: {data}")
+                    raise RuntimeError(f"{attempt_name} devolvió respuesta vacía: {data}")
                 extracted = (choices[0].get("message") or {}).get("content") or ""
                 extracted = extracted.strip()
                 if not extracted:
-                    raise RuntimeError("Groq devolvio contenido vacio")
+                    raise RuntimeError(f"{attempt_name} devolvió contenido vacío")
                 return extracted
-            elif response.status_code in (413, 429, 404, 503):
+            elif response.status_code in (413, 429, 404, 503, 504, 410, 502):
                 last_error_text = response.text
-                print(f"Groq {response.status_code} con {current_model}. Intentando fallback...")
+                print(f"Fallback desde {attempt_name} ({response.status_code}): {last_error_text[:200]}")
                 continue
             else:
-                raise RuntimeError(f"Error {response.status_code} de Groq: {response.text}")
-        except httpx.RequestError as e:
+                last_error_text = f"HTTP {response.status_code}: {response.text[:200]}"
+                print(f"Error en {attempt_name}: {last_error_text}")
+                continue
+        except Exception as e:
             last_error_text = str(e)
-            print(f"Error de conexion con {current_model}: {e}")
+            print(f"Excepción llamando a {attempt_name}: {e}")
             continue
 
-    raise RuntimeError(f"Todos los modelos fallaron. Ultimo error: {last_error_text}")
+    raise RuntimeError(f"Todos los modelos fallaron. Último error: {last_error_text}")
+
 
 
 def _build_file_generation_prompt(payload: GenerateFileRequest) -> str:
@@ -1134,8 +1169,8 @@ async def ai_raw(
     payload: RawAskRequest,
     user: CurrentUser = Depends(current_user),
 ) -> RawAskResponse:
-    """Pasa un prompt completo a Gemini sin template del backend. Usado por el frontend."""
-    check_rate_limit(user.user_id, limit=15, period=60)
+    """Pasa un prompt completo a la IA con selección de modelo/proveedor."""
+    check_rate_limit(user.user_id, limit=30, period=60)
     try:
         text = await _ask_gemini(
             payload.prompt,
@@ -1146,11 +1181,38 @@ async def ai_raw(
             history=payload.history,
             file_name=payload.file_name,
             file_text=payload.file_text,
+            provider=payload.provider,
+            model=payload.model,
         )
     except Exception as error:
-        print(f"Error calling Groq in ai_raw: {error}")
+        print(f"Error calling AI in ai_raw: {error}")
         raise HTTPException(status_code=502, detail=f"No se pudo procesar con la IA: {str(error)}")
     return RawAskResponse(text=text)
+
+
+@app.get("/ai/models")
+def get_ai_models() -> dict[str, Any]:
+    """Retorna los modelos disponibles para selección en la interfaz."""
+    return {
+        "models": [
+            {
+                "id": "groq",
+                "name": "Groq · Llama 3.3 70B",
+                "provider": "groq",
+                "model": "llama-3.3-70b-versatile",
+                "badge": "Rápido",
+                "description": "Ultra veloz para redacción y análisis diario."
+            },
+            {
+                "id": "bluesminds",
+                "name": "Bluesminds · Nvidia Nemotron 550B",
+                "provider": "bluesminds",
+                "model": "nvidia/nemotron-3-ultra-550b-a55b",
+                "badge": "550B Ultra",
+                "description": "Modelo masivo de 550B parámetros para análisis jurídico profundo."
+            }
+        ]
+    }
 
 
 @app.post("/chat", response_model=ChatResponse)
