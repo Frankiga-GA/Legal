@@ -40,8 +40,10 @@ import {
   FileSpreadsheet,
   Clock,
   RotateCcw,
+  Lock,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { getUserPlan, isModelAllowed } from '../services/subscriptionStore';
 import {
   consumePendingAiInput,
   getActiveAssistant,
@@ -131,15 +133,18 @@ const GlobalChat = ({ onBack }) => {
     return (typeof window !== 'undefined' ? localStorage.getItem('lusti-ai-provider') : null) || 'groq';
   });
 
+  const getModelForProvider = (providerId) => {
+    if (providerId === 'bluesminds') return 'nvidia/nemotron-3-ultra-550b-a55b';
+    if (providerId === 'deepseek-flash') return 'deepseek-flash';
+    if (providerId === 'deepseek-pro') return 'deepseek-v4-pro';
+    return 'openai/gpt-oss-120b';
+  };
+
   const handleProviderChange = (providerId) => {
     setSelectedProvider(providerId);
     if (typeof window !== 'undefined') {
       localStorage.setItem('lusti-ai-provider', providerId);
-      if (providerId === 'bluesminds') {
-        localStorage.setItem('lusti-ai-model', 'nvidia/nemotron-3-ultra-550b-a55b');
-      } else {
-        localStorage.setItem('lusti-ai-model', 'llama-3.3-70b-versatile');
-      }
+      localStorage.setItem('lusti-ai-model', getModelForProvider(providerId));
     }
   };
 
@@ -347,6 +352,7 @@ const GlobalChat = ({ onBack }) => {
         fileName: fileContext?.fileName || lastFileRef.current?.fileName || null,
         fileText: fileContext?.fileText || lastFileRef.current?.fileText || null,
         provider: selectedProvider,
+        model: getModelForProvider(selectedProvider),
       });
 
       const text = cleanAssistantText(raw);
@@ -454,6 +460,7 @@ const GlobalChat = ({ onBack }) => {
         fileName: hasAttachment ? fileName : lastFileRef.current?.fileName || null,
         fileText: hasAttachment ? lastFileRef.current?.fileText || null : null,
         provider: selectedProvider,
+        model: getModelForProvider(selectedProvider),
       });
       const text = cleanAssistantText(raw);
       setMessages((prev) =>
@@ -1195,33 +1202,42 @@ const ModelSelectorMenu = ({ selectedProvider, onSelectProvider }) => {
     };
   }, [open]);
 
+  const [userPlan, setUserPlan] = useState(() => getUserPlan());
+
+  useEffect(() => {
+    const handlePlanChange = () => setUserPlan(getUserPlan());
+    window.addEventListener('lusti-plans-updated', handlePlanChange);
+    window.addEventListener('lusti-user-plan-changed', handlePlanChange);
+    return () => {
+      window.removeEventListener('lusti-plans-updated', handlePlanChange);
+      window.removeEventListener('lusti-user-plan-changed', handlePlanChange);
+    };
+  }, []);
+
   const models = [
     {
-      id: 'bluesminds',
-      name: 'Nemotron 550B (Ultra)',
-      provider: 'Bluesminds',
-      badge: '550B',
-      desc: 'Lectura completa de doctrina y resoluciones extensas',
-      icon: Sparkles,
-      iconColor: 'text-purple-600 dark:text-purple-400',
-      iconBg: 'bg-purple-500/10 dark:bg-purple-400/10',
-      badgeClass: 'bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/25',
+      id: 'groq',
+      name: 'Gratis bajo',
+      desc: 'Respuestas rápidas para redacción y consultas ágiles',
     },
     {
-      id: 'groq',
-      name: 'GPT-OSS 120B (Rápido)',
-      provider: 'Groq',
-      badge: 'Rápido',
-      desc: 'Velocidad instantánea para redacción y consultas ágiles',
-      icon: Zap,
-      iconColor: 'text-amber-600 dark:text-amber-400',
-      iconBg: 'bg-amber-500/10 dark:bg-amber-400/10',
-      badgeClass: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25',
+      id: 'bluesminds',
+      name: 'Gratis medio',
+      desc: 'Análisis profundo para expedientes y doctrina extensa',
+    },
+    {
+      id: 'deepseek-flash',
+      name: 'Pago medio',
+      desc: 'Alta velocidad y precisión con ventana de 1M tokens',
+    },
+    {
+      id: 'deepseek-pro',
+      name: 'Pago avanzado',
+      desc: 'Máxima capacidad de razonamiento legal y análisis complejo',
     },
   ];
 
   const current = models.find((m) => m.id === selectedProvider) || models[0];
-  const CurrentIcon = current.icon;
 
   return (
     <div className="relative inline-flex items-center" ref={menuRef}>
@@ -1229,57 +1245,58 @@ const ModelSelectorMenu = ({ selectedProvider, onSelectProvider }) => {
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         className="group flex items-center gap-1.5 rounded-full border border-brand-gray bg-brand-dark px-3 py-1 text-xs font-medium text-brand-ivory shadow-sm transition-all hover:border-brand-accent/50 hover:bg-brand-gray/30 focus:outline-none"
-        title="Cambiar motor de Inteligencia Artificial"
+        title="Cambiar modelo de IA"
       >
-        <CurrentIcon className={`h-3.5 w-3.5 ${current.iconColor}`} />
-        <span className="text-[11px] font-medium text-brand-ivory">
-          {current.provider} · {current.name}
+        <span className="text-xs font-medium text-brand-ivory">
+          {current.name}
         </span>
         <ChevronDown className={`h-3 w-3 text-brand-accent transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
       </button>
 
       {open && (
-        <div className="absolute bottom-full right-0 mb-2.5 w-72 rounded-2xl border border-brand-gray bg-brand-dark p-2 shadow-2xl z-50">
-          <div className="px-2.5 py-1.5 text-[10px] font-semibold tracking-wider uppercase text-brand-accent border-b border-brand-gray mb-1.5">
-            Motor de Inteligencia Artificial
+        <div className="absolute bottom-full right-0 mb-2.5 w-64 rounded-2xl border border-brand-gray bg-brand-dark p-2 shadow-2xl z-50">
+          <div className="flex items-center justify-between px-2.5 py-1 text-[10px] font-semibold tracking-wider uppercase text-brand-accent border-b border-brand-gray/60 mb-1.5">
+            <span>Modelo de IA</span>
+            <span className="text-[9px] text-brand-gold">{userPlan?.name}</span>
           </div>
           <div className="space-y-1">
             {models.map((m) => {
-              const Icon = m.icon;
               const isSelected = selectedProvider === m.id;
+              const isAllowed = isModelAllowed(m.id, userPlan);
+
               return (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => {
+                    if (!isAllowed) {
+                      toast.error(`"${m.name}" requiere un plan superior. No está incluido en tu ${userPlan?.name}.`);
+                      return;
+                    }
                     onSelectProvider(m.id);
                     setOpen(false);
                   }}
-                  className={`w-full flex items-start gap-2.5 rounded-xl p-2.5 text-left transition-all ${isSelected
-                      ? 'bg-brand-gray/50 border border-brand-gray text-brand-ivory shadow-sm'
-                      : 'hover:bg-brand-gray/25 text-brand-ivory border border-transparent'
-                    }`}
+                  className={`w-full flex items-center justify-between rounded-xl p-2.5 text-left transition-all ${
+                    isSelected
+                      ? 'bg-brand-gray/50 border border-brand-gray text-brand-ivory font-medium shadow-sm'
+                      : isAllowed
+                        ? 'hover:bg-brand-gray/25 text-brand-accent hover:text-brand-ivory border border-transparent'
+                        : 'opacity-50 text-brand-accent/50 hover:bg-white/[0.02] border border-transparent'
+                  }`}
                 >
-                  <div className={`mt-0.5 rounded-lg p-1.5 ${m.iconBg} ${m.iconColor}`}>
-                    <Icon className="h-4 w-4" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-semibold text-brand-ivory">
-                        {m.provider} · {m.name}
-                      </span>
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full border font-semibold ${m.badgeClass}`}>
-                        {m.badge}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-brand-accent leading-snug font-normal">
+                  <div className="flex-1 min-w-0 pr-2">
+                    <p className={`text-xs flex items-center gap-1.5 ${isSelected ? 'font-semibold text-brand-ivory' : 'font-medium text-brand-ivory/90'}`}>
+                      {m.name}
+                      {!isAllowed && (
+                        <Lock className="h-3 w-3 text-brand-accent/60" />
+                      )}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-brand-accent/70 font-normal leading-snug">
                       {m.desc}
                     </p>
                   </div>
                   {isSelected && (
-                    <div className="text-purple-600 dark:text-purple-400 mt-1 shrink-0">
-                      <Check className="h-3.5 w-3.5" />
-                    </div>
+                    <Check className="h-4 w-4 text-brand-gold shrink-0" />
                   )}
                 </button>
               );

@@ -25,11 +25,14 @@ import {
   Upload,
   X,
   Folder,
+  Lock,
+  ShieldCheck,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { generateMagicPrompt } from '../services/geminiService';
 import { getStoredDriveToken, listDriveFolders, listDriveChildren, downloadDriveFileAsFile, DRIVE_TEXT_MIME_TYPES } from '../services/googleDriveService';
 import { uploadDocumentToBackend } from '../services/documentBackendService';
+import { loadBaseAgents, getUserPlan, isAgentAllowed } from '../services/subscriptionStore';
 import {
   PROMPT_CATEGORIES,
   copyPromptToClipboard,
@@ -231,6 +234,8 @@ const ManagerBot = ({ onUseInChat }) => {
   const [activeTab, setActiveTab] = useState('assistants');
   const [assistants, setAssistants] = useState([]);
   const [prompts, setPrompts] = useState([]);
+  const [baseAgents, setBaseAgents] = useState(() => loadBaseAgents().filter((a) => a.active));
+  const [userPlan, setUserPlan] = useState(() => getUserPlan());
   const [searchTerm, setSearchTerm] = useState('');
   const [editingAssistant, setEditingAssistant] = useState(null);
   const [editingPrompt, setEditingPrompt] = useState(null);
@@ -251,6 +256,8 @@ const ManagerBot = ({ onUseInChat }) => {
       const [a, p] = await Promise.all([listAssistants(), listSavedPrompts()]);
       setAssistants(a);
       setPrompts(p);
+      setBaseAgents(loadBaseAgents().filter((a) => a.active));
+      setUserPlan(getUserPlan());
     } finally {
       setIsLoading(false);
     }
@@ -258,12 +265,32 @@ const ManagerBot = ({ onUseInChat }) => {
 
   useEffect(() => {
     refresh();
+    const handleUpdate = () => {
+      setBaseAgents(loadBaseAgents().filter((a) => a.active));
+      setUserPlan(getUserPlan());
+    };
+    window.addEventListener('lusti-base-agents-updated', handleUpdate);
+    window.addEventListener('lusti-user-plan-changed', handleUpdate);
+    return () => {
+      window.removeEventListener('lusti-base-agents-updated', handleUpdate);
+      window.removeEventListener('lusti-user-plan-changed', handleUpdate);
+    };
   }, []);
 
   const flash = (type, text) => {
     setActionMessage({ type, text });
     setTimeout(() => setActionMessage({ type: '', text: '' }), 2500);
   };
+
+  const filteredBaseAgents = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    if (!term) return baseAgents;
+    return baseAgents.filter((item) =>
+      [item.name, item.description, item.specialty, item.badge]
+        .filter(Boolean)
+        .some((field) => field.toLowerCase().includes(term))
+    );
+  }, [baseAgents, searchTerm]);
 
   const filteredAssistants = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
@@ -534,7 +561,9 @@ const ManagerBot = ({ onUseInChat }) => {
           </div>
         ) : activeTab === 'assistants' ? (
           <AssistantsList
+            baseAgents={filteredBaseAgents}
             items={filteredAssistants}
+            userPlan={userPlan}
             onEdit={(item) => {
               setEditingAssistant(item);
               setIsCreatingAssistant(false);
@@ -683,123 +712,240 @@ const ManagerBot = ({ onUseInChat }) => {
   );
 };
 
-const AssistantsList = ({ items, onEdit, onDelete, onCreate, onUse }) => {
-  if (!items.length) {
-    return (
-      <div className="rounded-2xl border border-dashed border-white/[0.08] bg-white/[0.01] p-12 text-center">
-        <Sparkles className="mx-auto mb-3 h-8 w-8 text-brand-gold/60" />
-        <p className="text-sm font-light text-brand-accent">
-          Aún no tienes asistentes personalizados. Crea uno para que te ayude con especialidades legales específicas.
-        </p>
-        <button
-          type="button"
-          onClick={onCreate}
-          className="mt-4 inline-flex items-center gap-2 rounded-lg border border-brand-gold/30 bg-brand-gold/10 px-4 py-2 text-sm font-semibold text-brand-gold transition-colors hover:bg-brand-gold/20"
-        >
-          <Plus className="h-4 w-4" />
-          Crear el primero
-        </button>
-      </div>
-    );
-  }
+const AssistantsList = ({ baseAgents = [], items = [], userPlan, onEdit, onDelete, onCreate, onUse }) => {
   return (
-    <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-      {items.map((item) => {
-        const specUi = SPECIALTY_UI[item.specialty] || SPECIALTY_UI.General;
-        const Icon = specUi.icon;
-        
-        return (
-          <article
-            key={item.id}
-            className={`group relative flex flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-brand-dark transition-all duration-300 ${specUi.border} hover:shadow-2xl hover:-translate-y-1`}
-          >
-            {/* Mitad superior: Imagen / Avatar grande del Asistente (ocupa la mitad de la tarjeta) */}
-            <div className="relative w-full h-52 sm:h-56 overflow-hidden bg-white/[0.02] flex items-center justify-center shrink-0">
-              {item.avatarUrl ? (
-                <img
-                  src={item.avatarUrl}
-                  alt={item.name}
-                  className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
-                  onError={(e) => {
-                    e.currentTarget.style.display = 'none';
-                  }}
-                />
-              ) : (
-                <div className={`flex h-full w-full items-center justify-center ${specUi.bg} transition-transform duration-500 group-hover:scale-105`}>
-                  <Icon className={`h-16 w-16 ${specUi.color} opacity-80`} />
-                </div>
-              )}
+    <div className="space-y-12">
+      {/* SECCIÓN 1: Agentes Base del Sistema (Oficiales de Lusti) */}
+      <section className="space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-gold/15 text-brand-gold border border-brand-gold/30">
+              <ShieldCheck className="h-4 w-4" />
             </div>
+            <div>
+              <h2 className="text-base font-bold text-brand-ivory flex items-center gap-2">
+                Agentes Jurídicos Base de Lusti
+                <span className="rounded-full bg-brand-gold/15 px-2 py-0.5 text-[9px] font-bold text-brand-gold border border-brand-gold/30 uppercase tracking-wider">
+                  {userPlan?.name || 'Plan Activo'}
+                </span>
+              </h2>
+              <p className="text-xs text-brand-accent">
+                Especialistas maestros pre-entrenados en derecho peruano y doctrina procesal.
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] text-brand-accent font-medium">
+            {baseAgents.length} especialistas base
+          </span>
+        </div>
 
-            {/* Mitad inferior: Información y botones */}
-            <div className="relative flex flex-col flex-1 p-5">
-              {/* Fondo gradiente de hover sutil */}
-              <div className={`pointer-events-none absolute inset-0 bg-gradient-to-b opacity-0 transition-opacity duration-300 group-hover:opacity-100 ${specUi.gradient}`} />
+        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {baseAgents.map((agent) => {
+            const specUi = SPECIALTY_UI[agent.specialty] || SPECIALTY_UI.General;
+            const Icon = specUi.icon;
+            const isAllowed = isAgentAllowed(agent.id, userPlan);
 
-              <div className="relative z-10 flex flex-col flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="truncate text-base font-serif font-semibold text-brand-ivory transition-colors group-hover:text-brand-gold" title={item.name}>
-                    {item.name}
-                  </h3>
-                  <span className={`shrink-0 inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider border border-current/25 shadow-xs ${specUi.bg} ${specUi.color}`}>
-                    <Icon className="h-3 w-3" />
-                    {item.specialty || 'General'}
-                  </span>
+            return (
+              <article
+                key={agent.id}
+                className={`group relative flex flex-col overflow-hidden rounded-2xl border bg-brand-dark transition-all duration-300 ${
+                  isAllowed
+                    ? `${specUi.border} hover:shadow-2xl hover:-translate-y-1 border-white/[0.08]`
+                    : 'border-white/[0.04] opacity-75'
+                }`}
+              >
+                {/* Mitad superior: Avatar / Icono */}
+                <div className="relative w-full h-44 sm:h-48 overflow-hidden bg-white/[0.02] flex items-center justify-center shrink-0">
+                  {agent.avatarUrl ? (
+                    <img
+                      src={agent.avatarUrl}
+                      alt={agent.name}
+                      className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                    />
+                  ) : (
+                    <div className={`flex h-full w-full items-center justify-center ${specUi.bg} transition-transform duration-500 group-hover:scale-105`}>
+                      <Icon className={`h-16 w-16 ${specUi.color} opacity-80`} />
+                    </div>
+                  )}
+
+                  {!isAllowed && (
+                    <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4 text-center">
+                      <div className="rounded-xl bg-brand-black/90 border border-white/[0.1] p-3 shadow-xl max-w-[200px]">
+                        <Lock className="h-5 w-5 text-brand-gold mx-auto mb-1.5" />
+                        <p className="text-[11px] font-bold text-brand-ivory">Plan Superior</p>
+                        <p className="text-[9px] text-brand-accent mt-0.5">No incluido en {userPlan?.name}</p>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                <p className="mt-2 line-clamp-3 text-xs font-light leading-relaxed text-brand-accent">
-                  {item.description || 'Sin descripción'}
-                </p>
-
-                {item.systemPrompt ? (
-                  <details className="mt-3 text-[11px] font-light text-brand-accent/70">
-                    <summary className="cursor-pointer text-brand-accent hover:text-brand-ivory transition-colors">
-                      Ver instrucciones
-                    </summary>
-                    <pre className="mt-2 max-h-28 overflow-y-auto rounded-lg border border-white/[0.05] bg-brand-black/80 p-3 whitespace-pre-wrap text-[11px] text-brand-accent/80 shadow-inner">
-                      {item.systemPrompt}
-                    </pre>
-                  </details>
-                ) : null}
-
-                {/* Acciones al fondo */}
-                <div className="mt-auto pt-3 border-t border-white/[0.06] flex flex-col gap-2">
-                  <div className="flex items-center justify-between">
-                    <button
-                      type="button"
-                      onClick={() => onEdit(item)}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-brand-accent transition-colors hover:bg-white/[0.05] hover:text-brand-ivory"
-                      title="Editar asistente"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
-                      Editar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDelete(item.id)}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-red-400/80 transition-colors hover:bg-red-500/10 hover:text-red-300"
-                      title="Eliminar asistente"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Borrar
-                    </button>
+                {/* Mitad inferior: Información */}
+                <div className="relative flex flex-col flex-1 p-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <h3 className="truncate text-base font-serif font-semibold text-brand-ivory group-hover:text-brand-gold transition-colors">
+                        {agent.name}
+                      </h3>
+                      <ShieldCheck className="h-3.5 w-3.5 text-brand-gold shrink-0" title="Agente oficial de Lusti" />
+                    </div>
+                    <span className={`shrink-0 inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider border border-current/25 ${specUi.bg} ${specUi.color}`}>
+                      <Icon className="h-3 w-3" />
+                      {agent.badge || agent.specialty}
+                    </span>
                   </div>
 
-                  {onUse ? (
-                    <button
-                      type="button"
-                      onClick={() => onUse(item)}
-                      className="w-full rounded-xl bg-brand-gold py-2 px-4 text-xs font-bold text-brand-black transition-all hover:opacity-90 shadow-sm active:scale-[0.99] text-center"
-                    >
-                      Usar
-                    </button>
-                  ) : null}
+                  <p className="mt-2 line-clamp-3 text-xs font-light leading-relaxed text-brand-accent">
+                    {agent.description}
+                  </p>
+
+                  <div className="mt-auto pt-4 border-t border-white/[0.06]">
+                    {isAllowed ? (
+                      <button
+                        type="button"
+                        onClick={() => onUse(agent)}
+                        className="w-full rounded-xl bg-brand-gold py-2 px-4 text-xs font-bold text-brand-black transition-all hover:bg-brand-gold/90 shadow-sm active:scale-[0.99] text-center"
+                      >
+                        Usar
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          toast.error(`"${agent.name}" requiere un plan superior. Contacta al administrador para habilitarlo.`);
+                        }}
+                        className="w-full rounded-xl bg-white/[0.04] py-2 px-4 text-xs font-semibold text-brand-accent/60 border border-white/[0.06] hover:bg-white/[0.08] text-center flex items-center justify-center gap-1.5"
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                        Desbloquear en Plan Superior
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            </div>
-          </article>
-        );
-      })}
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* SECCIÓN 2: Mis Asistentes Personalizados */}
+      <section className="space-y-5">
+        <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+          <div>
+            <h2 className="text-base font-bold text-brand-ivory">Mis Asistentes Personalizados</h2>
+            <p className="text-xs text-brand-accent">
+              Asistentes creados por tu estudio para requerimientos internos específicos.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCreate}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.04] border border-white/[0.08] px-3.5 py-1.5 text-xs font-bold text-brand-ivory hover:bg-white/[0.08] transition-colors"
+          >
+            <Plus className="h-3.5 w-3.5 text-brand-gold" />
+            Nuevo asistente
+          </button>
+        </div>
+
+        {!items.length ? (
+          <div className="rounded-2xl border border-dashed border-white/[0.08] bg-white/[0.01] p-10 text-center">
+            <Sparkles className="mx-auto mb-2.5 h-7 w-7 text-brand-gold/60" />
+            <p className="text-xs font-light text-brand-accent max-w-sm mx-auto">
+              ¿Tienes un estilo o materia propia? Crea un asistente personalizado con tus propias directivas legales.
+            </p>
+            <button
+              type="button"
+              onClick={onCreate}
+              className="mt-3.5 inline-flex items-center gap-2 rounded-lg border border-brand-gold/30 bg-brand-gold/10 px-3.5 py-1.5 text-xs font-semibold text-brand-gold transition-colors hover:bg-brand-gold/20"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Crear asistente personalizado
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {items.map((item) => {
+              const specUi = SPECIALTY_UI[item.specialty] || SPECIALTY_UI.General;
+              const Icon = specUi.icon;
+
+              return (
+                <article
+                  key={item.id}
+                  className={`group relative flex flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-brand-dark transition-all duration-300 ${specUi.border} hover:shadow-2xl hover:-translate-y-1`}
+                >
+                  <div className="relative w-full h-44 sm:h-48 overflow-hidden bg-white/[0.02] flex items-center justify-center shrink-0">
+                    {item.avatarUrl ? (
+                      <img
+                        src={item.avatarUrl}
+                        alt={item.name}
+                        className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                      />
+                    ) : (
+                      <div className={`flex h-full w-full items-center justify-center ${specUi.bg} transition-transform duration-500 group-hover:scale-105`}>
+                        <Icon className={`h-16 w-16 ${specUi.color} opacity-80`} />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="relative flex flex-col flex-1 p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="truncate text-base font-serif font-semibold text-brand-ivory group-hover:text-brand-gold transition-colors">
+                        {item.name}
+                      </h3>
+                      <span className={`shrink-0 inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider border border-current/25 ${specUi.bg} ${specUi.color}`}>
+                        <Icon className="h-3 w-3" />
+                        {item.specialty || 'General'}
+                      </span>
+                    </div>
+
+                    <p className="mt-2 line-clamp-3 text-xs font-light leading-relaxed text-brand-accent">
+                      {item.description || 'Sin descripción'}
+                    </p>
+
+                    <div className="mt-auto pt-3 border-t border-white/[0.06] flex flex-col gap-2">
+                      <div className="flex items-center justify-between">
+                        <button
+                          type="button"
+                          onClick={() => onEdit(item)}
+                          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-brand-accent transition-colors hover:bg-white/[0.05] hover:text-brand-ivory"
+                          title="Editar asistente"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDelete(item.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-red-400/80 transition-colors hover:bg-red-500/10 hover:text-red-300"
+                          title="Eliminar asistente"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Borrar
+                        </button>
+                      </div>
+
+                      {onUse ? (
+                        <button
+                          type="button"
+                          onClick={() => onUse(item)}
+                          className="w-full rounded-xl bg-brand-gold py-2 px-4 text-xs font-bold text-brand-black transition-all hover:opacity-90 shadow-sm active:scale-[0.99] text-center"
+                        >
+                          Usar
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

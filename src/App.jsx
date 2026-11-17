@@ -20,6 +20,7 @@ const DriveVault = lazy(() => import('./components/DriveVault'));
 const DeadlineCalculator = lazy(() => import('./components/DeadlineCalculator'));
 const CalendarView = lazy(() => import('./components/CalendarView'));
 const OnboardingTour = lazy(() => import('./components/OnboardingTour'));
+const AdminPanel = lazy(() => import('./components/AdminPanel'));
 import { getCurrentSession, onAuthStateChange, signOut, hasCompletedOnboarding } from './services/authService';
 import { getStoredDriveToken, onDriveTokenChange, onDriveTokenMessage } from './services/googleDriveService';
 import { setPendingAiInput, setActiveAssistant } from './services/aiBridge';
@@ -49,7 +50,7 @@ class ErrorBoundary extends React.Component {
 
 function App() {
   const publicPath = window.location.pathname.replace(/\/+$/, '') || '/';
-  const validTabs = ['dashboard', 'case-workspace', 'library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings'];
+  const validTabs = ['dashboard', 'case-workspace', 'library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings', 'admin'];
   const urlTab = publicPath.replace('/', '');
   const [activeTab, setActiveTab] = useState(validTabs.includes(urlTab) ? urlTab : 'dashboard');
   const [activeCaseId, setActiveCaseId] = useState(null);
@@ -359,6 +360,7 @@ function App() {
         />
       );
       case 'settings': return <Settings session={session} />;
+      case 'admin': return <AdminPanel userEmail={session?.user?.email} />;
       default: return <div className="p-8 font-serif italic text-slate-400">Sección en construcción</div>;
     }
   };

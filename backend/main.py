@@ -434,7 +434,24 @@ async def _ask_gemini(
     from typing import Any
 
     selected_provider = (provider or "").lower().strip()
-    is_bluesminds = selected_provider == "bluesminds" or (model and ("nemotron" in model or "bluesminds" in model))
+    selected_model = (model or "").lower().strip()
+    
+    is_deepseek_pro = (
+        selected_provider in ("deepseek-pro", "deepseek_pro")
+        or "deepseek-v4-pro" in selected_model
+        or "deepseek-pro" in selected_model
+        or "deepseek-reasoner" in selected_model
+    )
+    is_deepseek_flash = (
+        selected_provider in ("deepseek-flash", "deepseek_flash")
+        or (selected_provider == "deepseek" and not is_deepseek_pro)
+        or "deepseek-flash" in selected_model
+        or "deepseek-chat" in selected_model
+    )
+    is_bluesminds = selected_provider == "bluesminds" or ("nemotron" in selected_model or "bluesminds" in selected_model)
+
+    deepseek_key = os.getenv("DEEPSEEK_API_KEY")
+    deepseek_url = f"{os.getenv('DEEPSEEK_BASE_URL', 'https://api.deepseek.com').rstrip('/')}/chat/completions"
 
     bluesminds_key = os.getenv("BLUESMINDS_API_KEY")
     bluesminds_url = f"{os.getenv('BLUESMINDS_BASE_URL', 'https://api.bluesminds.com/v1').rstrip('/')}/chat/completions"
@@ -461,22 +478,46 @@ async def _ask_gemini(
 
     # Construir lista de intentos ordenados
     attempts: list[dict[str, Any]] = []
-    if is_bluesminds or len(prompt_text) > 22000:
-        # Documentos grandes o selección explícita: Bluesminds tiene cuota ilimitada
-        if bluesminds_key:
-            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 2500})
-            attempts.append({"name": "Bluesminds Nemotron 550B (Reintento)", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 2000})
-        if groq_key and len(prompt_text) <= 22000:
-            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 2500})
-    else:
+    if is_deepseek_pro:
+        # Pago avanzado (DeepSeek V4 Pro)
+        if deepseek_key:
+            attempts.append({"name": "DeepSeek V4 Pro", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-v4-pro", "max_tokens": 4000, "timeout": 45})
+            attempts.append({"name": "DeepSeek Flash", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-flash", "max_tokens": 3000, "timeout": 30})
         if groq_key:
-            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 2500})
-            attempts.append({"name": "Groq Qwen 27B", "url": groq_url, "key": groq_key, "model": "qwen/qwen3.8-27b", "max_tokens": 2000})
+            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 2500, "timeout": 20})
         if bluesminds_key:
-            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 2500})
+            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 2500, "timeout": 25})
+    elif is_deepseek_flash:
+        # Pago medio (DeepSeek Flash)
+        if deepseek_key:
+            attempts.append({"name": "DeepSeek Flash", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-flash", "max_tokens": 3000, "timeout": 30})
+            attempts.append({"name": "DeepSeek V4 Pro", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-v4-pro", "max_tokens": 3500, "timeout": 40})
+        if groq_key:
+            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 2500, "timeout": 20})
+        if bluesminds_key:
+            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 2500, "timeout": 25})
+    elif is_bluesminds:
+        # Gratis medio (Bluesminds)
+        if bluesminds_key:
+            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 2500, "timeout": 25})
+            attempts.append({"name": "Bluesminds Nano Reasoning", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "max_tokens": 2500, "timeout": 20})
+        if groq_key:
+            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 2500, "timeout": 20})
+        if deepseek_key:
+            attempts.append({"name": "DeepSeek Flash", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-flash", "max_tokens": 2500, "timeout": 25})
+    else:
+        # Gratis bajo (Groq)
+        if groq_key:
+            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 2500, "timeout": 20})
+            attempts.append({"name": "Groq Qwen 27B", "url": groq_url, "key": groq_key, "model": "qwen/qwen3.8-27b", "max_tokens": 2000, "timeout": 20})
+        if bluesminds_key:
+            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 2500, "timeout": 25})
+            attempts.append({"name": "Bluesminds Nano Reasoning", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "max_tokens": 2500, "timeout": 20})
+        if deepseek_key:
+            attempts.append({"name": "DeepSeek Flash", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-flash", "max_tokens": 2500, "timeout": 25})
 
     if not attempts:
-        raise RuntimeError("No hay proveedores de IA configurados (se requiere GROQ_API_KEY o BLUESMINDS_API_KEY).")
+        raise RuntimeError("No hay proveedores de IA configurados (se requiere GROQ_API_KEY, BLUESMINDS_API_KEY o DEEPSEEK_API_KEY).")
 
     messages: list[dict[str, str]] = []
     if system_prompt and system_prompt.strip():
@@ -516,7 +557,7 @@ async def _ask_gemini(
             payload["response_format"] = {"type": "json_object"}
 
         try:
-            async with httpx.AsyncClient(timeout=110) as client:
+            async with httpx.AsyncClient(timeout=attempt.get("timeout", 30)) as client:
                 response = await client.post(target_url, json=payload, headers=headers)
 
             if response.status_code == 200:
@@ -524,7 +565,10 @@ async def _ask_gemini(
                 choices = data.get("choices") or []
                 if not choices:
                     raise RuntimeError(f"{attempt_name} devolvió respuesta vacía: {data}")
-                extracted = (choices[0].get("message") or {}).get("content") or ""
+                msg_obj = choices[0].get("message") or {}
+                extracted = msg_obj.get("content") or ""
+                if not extracted:
+                    extracted = msg_obj.get("reasoning_content") or ""
                 extracted = extracted.strip()
                 if not extracted:
                     raise RuntimeError(f"{attempt_name} devolvió contenido vacío")
@@ -1197,19 +1241,35 @@ def get_ai_models() -> dict[str, Any]:
         "models": [
             {
                 "id": "groq",
-                "name": "Groq · Llama 3.3 70B",
+                "name": "Gratis bajo",
                 "provider": "groq",
-                "model": "llama-3.3-70b-versatile",
-                "badge": "Rápido",
-                "description": "Ultra veloz para redacción y análisis diario."
+                "model": "openai/gpt-oss-120b",
+                "badge": "Bajo",
+                "description": "Respuestas rápidas para redacción y consultas ágiles."
             },
             {
                 "id": "bluesminds",
-                "name": "Bluesminds · Nvidia Nemotron 550B",
+                "name": "Gratis medio",
                 "provider": "bluesminds",
                 "model": "nvidia/nemotron-3-ultra-550b-a55b",
-                "badge": "550B Ultra",
-                "description": "Modelo masivo de 550B parámetros para análisis jurídico profundo."
+                "badge": "Medio",
+                "description": "Análisis profundo para expedientes y doctrina extensa."
+            },
+            {
+                "id": "deepseek-flash",
+                "name": "Pago medio",
+                "provider": "deepseek-flash",
+                "model": "deepseek-flash",
+                "badge": "Pago",
+                "description": "Alta velocidad y precisión con ventana de 1M de tokens."
+            },
+            {
+                "id": "deepseek-pro",
+                "name": "Pago avanzado",
+                "provider": "deepseek-pro",
+                "model": "deepseek-v4-pro",
+                "badge": "Avanzado",
+                "description": "Máxima capacidad de razonamiento legal y análisis complejo."
             }
         ]
     }

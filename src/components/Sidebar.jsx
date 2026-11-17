@@ -10,12 +10,27 @@ import {
   MessageSquare,
   Newspaper,
   Settings,
+  ShieldCheck,
+  Lock,
   X,
 } from 'lucide-react';
+import toast from 'react-hot-toast';
 import ThemeToggle from './ThemeToggle';
+import { isSuperAdmin, getUserPlan, isModuleAllowed } from '../services/subscriptionStore';
 
 const Sidebar = ({ activeTab, setActiveTab, onHome, onLogout, userEmail, collapsed = false, onToggleCollapse, showDrive = false }) => {
   const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [userPlan, setUserPlan] = useState(() => getUserPlan(null, userEmail));
+
+  useEffect(() => {
+    const syncPlan = () => setUserPlan(getUserPlan(null, userEmail));
+    window.addEventListener('lusti-plans-updated', syncPlan);
+    window.addEventListener('lusti-user-plan-changed', syncPlan);
+    return () => {
+      window.removeEventListener('lusti-plans-updated', syncPlan);
+      window.removeEventListener('lusti-user-plan-changed', syncPlan);
+    };
+  }, [userEmail]);
 
   useEffect(() => {
     if (!showLogoutModal) return;
@@ -28,16 +43,22 @@ const Sidebar = ({ activeTab, setActiveTab, onHome, onLogout, userEmail, collaps
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [showLogoutModal]);
 
+  const isAdmin = isSuperAdmin(userEmail);
+
   const primaryItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'library', label: 'Mis Expedientes', icon: FileText },
     { id: 'ai-chat', label: 'Asistentes IA', icon: Bot },
     { id: 'calendar', label: 'Agenda', icon: CalendarDays },
-  ];
+  ].map((item) => ({
+    ...item,
+    isLocked: !isModuleAllowed(item.id, userPlan),
+  }));
 
   const secondaryItems = [
-    { id: 'elperuano', label: 'Normas', icon: Newspaper },
-    { id: 'settings', label: 'Ajustes', icon: Settings },
+    { id: 'elperuano', label: 'Normas', icon: Newspaper, isLocked: !isModuleAllowed('elperuano', userPlan) },
+    { id: 'settings', label: 'Ajustes', icon: Settings, isLocked: false },
+    ...(isAdmin ? [{ id: 'admin', label: 'Super Admin', icon: ShieldCheck, isSpecial: true, isLocked: false }] : []),
   ];
 
   return (
@@ -181,29 +202,62 @@ const MenuGroup = ({ title, items, activeTab, setActiveTab, collapsed }) => (
     <div className="space-y-2">
       {items.map((item) => {
         const isActive = activeTab === item.id;
+        const isLocked = Boolean(item.isLocked);
+        const isSpecial = Boolean(item.isSpecial);
+
+        const handleClick = () => {
+          if (isLocked) {
+            toast.error(`El módulo "${item.label}" no está incluido en tu plan actual. Actualiza tu suscripción para acceder.`);
+            return;
+          }
+          setActiveTab(item.id);
+        };
+
         return (
           <button
             key={item.id}
-            onClick={() => setActiveTab(item.id)}
+            onClick={handleClick}
             className={`group relative flex w-full items-center overflow-hidden rounded-lg transition-colors duration-200 ${
               isActive
-                ? 'bg-brand-black text-brand-ivory font-bold border border-white/[0.08]'
-                : 'text-brand-accent hover:bg-white/[0.02] hover:text-brand-ivory font-medium border border-transparent'
+                ? isSpecial
+                  ? 'bg-brand-gold/15 text-brand-gold font-bold border border-brand-gold/40'
+                  : 'bg-brand-black text-brand-ivory font-bold border border-white/[0.08]'
+                : isSpecial
+                  ? 'text-brand-gold/90 hover:bg-brand-gold/10 hover:text-brand-gold font-semibold border border-brand-gold/20'
+                  : isLocked
+                    ? 'text-brand-accent/50 hover:bg-white/[0.01] hover:text-brand-accent/80 font-normal border border-transparent'
+                    : 'text-brand-accent hover:bg-white/[0.02] hover:text-brand-ivory font-medium border border-transparent'
             }`}
-            title={collapsed ? item.label : undefined}
+            title={collapsed ? (isLocked ? `${item.label} (Bloqueado)` : item.label) : undefined}
           >
             {isActive && (
               <div className="absolute left-0 top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-brand-gold"></div>
             )}
 
             <div className={`flex w-full items-center gap-4 overflow-hidden ${collapsed ? 'justify-center px-3 py-4' : 'px-4 py-3.5'}`}>
-              <item.icon className={`h-4 w-4 transition-colors duration-200 ${
-                isActive ? 'text-brand-gold' : 'text-brand-accent group-hover:text-brand-ivory'
+              <item.icon className={`h-4 w-4 shrink-0 transition-colors duration-200 ${
+                isActive
+                  ? 'text-brand-gold'
+                  : isSpecial
+                    ? 'text-brand-gold'
+                    : isLocked
+                      ? 'text-brand-accent/40'
+                      : 'text-brand-accent group-hover:text-brand-ivory'
               }`} />
               {!collapsed ? (
-                <span className={`text-[12px] ${isActive ? 'opacity-100' : 'opacity-90 group-hover:opacity-100'}`}>
-                  {item.label}
-                </span>
+                <div className="flex flex-1 items-center justify-between min-w-0 pr-1">
+                  <span className={`text-[12px] truncate ${isActive ? 'opacity-100' : 'opacity-90 group-hover:opacity-100'}`}>
+                    {item.label}
+                  </span>
+                  {isSpecial && (
+                    <span className="rounded bg-brand-gold/20 px-1.5 py-0.2 text-[8px] font-bold uppercase tracking-wider text-brand-gold">
+                      ADMIN
+                    </span>
+                  )}
+                  {isLocked && (
+                    <Lock className="h-3 w-3 text-brand-accent/40 shrink-0 ml-1" />
+                  )}
+                </div>
               ) : null}
             </div>
           </button>

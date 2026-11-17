@@ -16,7 +16,7 @@ export const friendlyError = (error) => {
   const msg = original.toLowerCase();
   if (msg.includes('timeout') || msg.includes('abort') || msg.includes('504')) return ERROR_MESSAGES.timeout;
   if (msg.includes('network') || msg.includes('fetch') || msg.includes('internet')) return ERROR_MESSAGES.network;
-  if (msg.includes('model') || msg.includes('gemini') || msg.includes('groq') || msg.includes('bluesminds') || msg.includes('nemotron') || msg.includes('502')) return ERROR_MESSAGES.model;
+  if (msg.includes('model') || msg.includes('gemini') || msg.includes('groq') || msg.includes('bluesminds') || msg.includes('nemotron') || msg.includes('deepseek') || msg.includes('502')) return ERROR_MESSAGES.model;
   if (msg.includes('sesion') || msg.includes('expirada') || msg.includes('token')) return ERROR_MESSAGES.auth;
   if (msg.includes('calendar') || msg.includes('403')) return ERROR_MESSAGES.calendar;
   if (msg.includes('drive')) return ERROR_MESSAGES.drive;
