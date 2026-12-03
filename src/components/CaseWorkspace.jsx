@@ -38,6 +38,7 @@ import { uploadDocumentToBackend, processDocumentFromUrl } from '../services/doc
 import { uploadFileToStorage } from '../services/supabaseStorageService';
 import { loadCases, updateCaseAsync, deleteCaseAsync } from '../services/caseStore';
 import { isSupabaseConfigured, supabase } from '../utils/supabase';
+import { safeUUID } from '../utils/uuid';
 import { loadCaseChats, saveCaseChat, clearCaseChats, deleteCaseChatMsg, deleteCaseChatMessages } from '../services/chatHistoryStore';
 import AiMessage from './AiMessage';
 import CitationPanel from './CitationPanel';
@@ -303,7 +304,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
       }
 
       const newDoc = {
-        id: crypto.randomUUID(),
+        id: safeUUID(),
         name: file.name,
         size: (file.size / 1024).toFixed(2) + ' KB',
         date: new Date().toISOString().split('T')[0],
@@ -491,7 +492,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
     e.preventDefault();
     if (!noteText.trim()) return;
     const newNote = {
-      id: crypto.randomUUID(),
+      id: safeUUID(),
       text: noteText.trim(),
       author: 'Equipo legal',
       date: new Date().toISOString().split('T')[0],
@@ -504,7 +505,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
     e.preventDefault();
     if (!deadlineForm.title.trim() || !deadlineForm.date) return;
     const newDeadline = {
-      id: crypto.randomUUID(),
+      id: safeUUID(),
       title: deadlineForm.title.trim(),
       date: deadlineForm.date,
       priority: deadlineForm.priority,
@@ -517,7 +518,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
   const submitAiQuestion = async (question) => {
     if (!question.trim() || isAiThinking) return;
 
-    const pendingId = crypto.randomUUID();
+    const pendingId = safeUUID();
     setAiMessages(prev => [...prev,
       { role: 'user', content: question },
       { role: 'ai', content: '', pending: true, pendingId },
@@ -581,7 +582,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
   const handleEditAiMessage = async (index, newText) => {
     if (!newText.trim() || isAiThinking) return;
 
-    const pendingId = crypto.randomUUID();
+    const pendingId = safeUUID();
     const msgsToDelete = aiMessages.slice(index).map((m) => m.id).filter(Boolean);
 
     setAiMessages((prev) => [

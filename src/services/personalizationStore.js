@@ -119,16 +119,58 @@ export const compressImage = (file, maxSize = 256, quality = 0.85) => {
   });
 };
 
-export const uploadAssistantAvatar = async (file) => {
-  const dataUrl = await compressImage(file, 256, 0.85);
+export const dataUrlToBlob = (dataUrl) => {
   try {
-    const storageResult = await uploadFileToStorage(file, 'assistant-avatars');
+    const parts = dataUrl.split(',');
+    const mime = parts[0].match(/:(.*?);/)?.[1] || 'image/webp';
+    const bstr = atob(parts[1]);
+    let n = bstr.length;
+    const u8arr = new Uint8Array(n);
+    while (n--) {
+      u8arr[n] = bstr.charCodeAt(n);
+    }
+    return new Blob([u8arr], { type: mime });
+  } catch {
+    return null;
+  }
+};
+
+export const uploadAssistantAvatar = async (file) => {
+  if (typeof file === 'string' && (file.startsWith('http://') || file.startsWith('https://'))) {
+    return file;
+  }
+  const dataUrl = await compressImage(file, 300, 0.85);
+  const blob = dataUrlToBlob(dataUrl);
+  const webpFile = blob ? new File([blob], `avatar_${Date.now()}.webp`, { type: 'image/webp' }) : file;
+
+  // 1. Priorizar backend /api/upload-avatar (usa SUPABASE_SERVICE_ROLE_KEY, funciona en LAN y producción)
+  try {
+    const formData = new FormData();
+    formData.append('file', webpFile);
+    const res = await fetch('/api/upload-avatar', {
+      method: 'POST',
+      body: formData,
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.publicUrl) {
+        return data.publicUrl;
+      }
+    }
+  } catch (backendErr) {
+    console.warn('[personalization] Error en backend /api/upload-avatar:', backendErr);
+  }
+
+  // 2. Respaldo directo a Supabase Storage con supabase client
+  try {
+    const storageResult = await uploadFileToStorage(webpFile, 'assistant-avatars');
     if (storageResult?.publicUrl) {
       return storageResult.publicUrl;
     }
-  } catch {
-    // Fallback al dataUrl optimizado
+  } catch (err) {
+    console.warn('[personalization] Error en uploadFileToStorage:', err);
   }
+
   return dataUrl;
 };
 

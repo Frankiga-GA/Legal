@@ -30,6 +30,7 @@ import MultiShareModal from './MultiShareModal';
 import { addCaseAsync, deleteCaseAsync, loadCases, updateCaseAsync } from '../services/caseStore';
 import { uploadDocumentToBackend } from '../services/documentBackendService';
 import { extractResolutionDetails } from '../services/geminiService';
+import { safeUUID } from '../utils/uuid';
 
 const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusTab, onFocusTabChange }) => {
   const [cases, setCases] = useState([]);
@@ -154,7 +155,7 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
       const aiDetails = await extractResolutionDetails(extractedText);
       
       const newDoc = {
-        id: crypto.randomUUID(),
+        id: safeUUID(),
         name: file.name,
         size: (file.size / 1024).toFixed(2) + ' KB',
         date: new Date().toISOString().split('T')[0],

@@ -43,7 +43,7 @@ import {
   Lock,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { getUserPlan, isModelAllowed } from '../services/subscriptionStore';
+import { getUserPlan, isModelAllowed, syncSubscriptionFromSupabase } from '../services/subscriptionStore';
 import {
   consumePendingAiInput,
   getActiveAssistant,
@@ -68,14 +68,16 @@ import {
   toggleKnowledgeDocument,
   deleteKnowledgeDocument,
   buildKnowledgeContext,
+  fetchKnowledgeFromSupabase,
 } from '../services/agentKnowledgeStore';
 import { uploadDocumentToBackend } from '../services/documentBackendService';
 import AiMessage from './AiMessage';
 import CitationPanel from './CitationPanel';
 import { collectCitations } from '../utils/citationParser';
 import { friendlyError } from '../utils/errors';
+import { safeUUID } from '../utils/uuid';
 
-const HISTORY_LIMIT = 6;
+const HISTORY_LIMIT = 100;
 const ACCEPTED_TYPES = '.pdf,.docx,.doc,.txt,.md,.rtf,.jpg,.jpeg,.png,.webp';
 
 const QUICK_ACTIONS = [
@@ -101,7 +103,7 @@ const formatFileSize = (bytes) => {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 };
 
-const GlobalChat = ({ onBack }) => {
+const GlobalChat = ({ onBack, userId, userEmail }) => {
   const [activeAssistant, setActiveAssistant] = useState(null);
   const [messages, setMessages] = useState([]);
   const [citationPanelOpen, setCitationPanelOpen] = useState(false);
@@ -168,10 +170,16 @@ const GlobalChat = ({ onBack }) => {
     const initialSession = sessList[0] || null;
     setCurrentSessionId(initialSession?.id || null);
 
-    // Cargar documentos del agente
+    // Cargar documentos del agente y sincronizar desde Supabase Cloud
     const docs = listKnowledgeDocuments(assistantId);
     setKnowledgeDocs(docs);
-  }, [activeAssistant]);
+    fetchKnowledgeFromSupabase(assistantId)
+      .then((remoteDocs) => {
+        if (Array.isArray(remoteDocs)) setKnowledgeDocs(remoteDocs);
+      })
+      .catch(() => {});
+    syncSubscriptionFromSupabase().catch(() => {});
+  }, [activeAssistant?.id]);
 
   // Carga mensajes cuando cambia la sesión activa o el asistente
   useEffect(() => {
@@ -200,7 +208,7 @@ const GlobalChat = ({ onBack }) => {
     return () => {
       cancelled = true;
     };
-  }, [activeAssistant, currentSessionId]);
+  }, [activeAssistant?.id, currentSessionId]);
 
   // Auto-scroll al final cuando cambian los mensajes
   useEffect(() => {
@@ -252,18 +260,28 @@ const GlobalChat = ({ onBack }) => {
   // ---------------------------------------------------------------------------
   // Acciones de Documentos Base (Cerebro del Agente)
   // ---------------------------------------------------------------------------
-  const handleToggleDoc = (docId) => {
+  const handleToggleDoc = async (docId) => {
     const assistantId = activeAssistant?.id || null;
-    const updated = toggleKnowledgeDocument(assistantId, docId);
-    setKnowledgeDocs(updated);
+    try {
+      const updated = await toggleKnowledgeDocument(assistantId, docId);
+      setKnowledgeDocs(updated);
+    } catch (err) {
+      setKnowledgeDocs(listKnowledgeDocuments(assistantId));
+      toast.error(err?.message || 'No se pudo actualizar el documento.');
+    }
   };
 
-  const handleDeleteDoc = (docId) => {
+  const handleDeleteDoc = async (docId) => {
     if (!window.confirm('¿Eliminar este documento base del agente?')) return;
     const assistantId = activeAssistant?.id || null;
-    const updated = deleteKnowledgeDocument(assistantId, docId);
-    setKnowledgeDocs(updated);
-    toast.success('Documento eliminado del cerebro del agente.');
+    try {
+      const updated = await deleteKnowledgeDocument(assistantId, docId);
+      setKnowledgeDocs(updated);
+      toast.success('Documento eliminado de Supabase.');
+    } catch (err) {
+      setKnowledgeDocs(listKnowledgeDocuments(assistantId));
+      toast.error(err?.message || 'No se pudo eliminar el documento.');
+    }
   };
 
   const handleUploadKnowledge = async (file) => {
@@ -278,7 +296,7 @@ const GlobalChat = ({ onBack }) => {
         return;
       }
       const assistantId = activeAssistant?.id || null;
-      addKnowledgeDocument(assistantId, {
+      await addKnowledgeDocument(assistantId, {
         name: file.name,
         size: file.size,
         type: file.type || 'application/pdf',
@@ -318,7 +336,7 @@ const GlobalChat = ({ onBack }) => {
       .map((m) => ({ role: m.role === 'ai' ? 'assistant' : m.role, content: m.content }))
       .slice(-HISTORY_LIMIT);
 
-    const pendingId = crypto.randomUUID();
+    const pendingId = safeUUID();
     setMessages((prev) => [
       ...prev,
       { role: 'user', content: fileContext ? `${question}\n\n📎 ${fileContext.fileName}` : question },
@@ -328,7 +346,7 @@ const GlobalChat = ({ onBack }) => {
     // Persistir mensaje del usuario
     saveGlobalChat(activeAssistant?.id || null, 'user', fileContext ? `${question}\n\n📎 ${fileContext.fileName}` : question, currentSessionId).catch((err) => {
       console.warn('No se pudo guardar el mensaje.', err?.message);
-    });/*  */
+    });
 
     try {
       const baseSystemPrompt = activeAssistant?.systemPrompt || SYSTEM_PROMPT_LEGAL_PERU;
@@ -346,7 +364,7 @@ const GlobalChat = ({ onBack }) => {
       const raw = await askBackend({
         prompt: enrichedPrompt,
         temperature: 0.15,
-        maxOutputTokens: 3000,
+        maxOutputTokens: 8192,
         systemPrompt,
         history,
         fileName: fileContext?.fileName || lastFileRef.current?.fileName || null,
@@ -395,6 +413,7 @@ const GlobalChat = ({ onBack }) => {
     event.target.value = '';
     if (!file) return;
     setAttachedFile({ name: file.name, text: '', status: 'uploading' });
+    const toastId = toast.loading(`Procesando "${file.name}"...`);
     try {
       const response = await uploadDocumentToBackend(file);
       const text = String(response?.extracted_text || '').trim();
@@ -403,7 +422,15 @@ const GlobalChat = ({ onBack }) => {
         text,
         status: text ? 'ready' : 'empty',
       });
+      toast.dismiss(toastId);
+      if (text) {
+        toast.success(`"${file.name}" procesado y listo para consultar.`);
+      } else {
+        toast.error('No se encontró texto en el documento.');
+      }
     } catch (err) {
+      toast.dismiss(toastId);
+      toast.error('Error al procesar archivo: ' + (err?.message || 'Error'));
       setAttachedFile({ name: file.name, text: '', status: 'error', error: err?.message });
     }
   };
@@ -425,7 +452,7 @@ const GlobalChat = ({ onBack }) => {
   const handleEditMessage = async (index, newText) => {
     if (!newText.trim() || isThinking) return;
 
-    const pendingId = crypto.randomUUID();
+    const pendingId = safeUUID();
     const msgsToDelete = messages.slice(index).map((m) => m.id).filter(Boolean);
 
     const originalMsg = messages[index];
@@ -454,7 +481,7 @@ const GlobalChat = ({ onBack }) => {
       const raw = await askBackend({
         prompt: enrichedPrompt,
         temperature: 0.15,
-        maxOutputTokens: 3000,
+        maxOutputTokens: 8192,
         systemPrompt,
         history,
         fileName: hasAttachment ? fileName : lastFileRef.current?.fileName || null,
@@ -663,6 +690,8 @@ const GlobalChat = ({ onBack }) => {
               fileInputRef={fileInputRef}
               selectedProvider={selectedProvider}
               onSelectProvider={handleProviderChange}
+              userId={userId}
+              userEmail={userEmail}
             />
           ) : (
             <>
@@ -697,6 +726,8 @@ const GlobalChat = ({ onBack }) => {
                 fileInputRef={fileInputRef}
                 selectedProvider={selectedProvider}
                 onSelectProvider={handleProviderChange}
+                userId={userId}
+                userEmail={userEmail}
               />
             </>
           )}
@@ -1184,7 +1215,7 @@ const DocumentPreviewModal = ({ doc, onClose }) => {
 // =============================================================================
 // SUB-COMPONENTE: Selector de Modelos de IA
 // =============================================================================
-const ModelSelectorMenu = ({ selectedProvider, onSelectProvider }) => {
+const ModelSelectorMenu = ({ selectedProvider, onSelectProvider, userId, userEmail }) => {
   const [open, setOpen] = useState(false);
   const menuRef = useRef(null);
 
@@ -1202,17 +1233,18 @@ const ModelSelectorMenu = ({ selectedProvider, onSelectProvider }) => {
     };
   }, [open]);
 
-  const [userPlan, setUserPlan] = useState(() => getUserPlan());
+  const [userPlan, setUserPlan] = useState(() => getUserPlan(userId, userEmail));
 
   useEffect(() => {
-    const handlePlanChange = () => setUserPlan(getUserPlan());
+    const handlePlanChange = () => setUserPlan(getUserPlan(userId, userEmail));
+    handlePlanChange();
     window.addEventListener('lusti-plans-updated', handlePlanChange);
     window.addEventListener('lusti-user-plan-changed', handlePlanChange);
     return () => {
       window.removeEventListener('lusti-plans-updated', handlePlanChange);
       window.removeEventListener('lusti-user-plan-changed', handlePlanChange);
     };
-  }, []);
+  }, [userId, userEmail]);
 
   const models = [
     {
@@ -1325,6 +1357,8 @@ const EmptyState = ({
   fileInputRef,
   selectedProvider,
   onSelectProvider,
+  userId,
+  userEmail,
 }) => {
   const textareaRef = useRef(null);
 
@@ -1386,6 +1420,8 @@ const EmptyState = ({
               <ModelSelectorMenu
                 selectedProvider={selectedProvider}
                 onSelectProvider={onSelectProvider}
+                userId={userId}
+                userEmail={userEmail}
               />
               <button
                 type="submit"
@@ -1443,6 +1479,8 @@ const ChatFooter = ({
   fileInputRef,
   selectedProvider,
   onSelectProvider,
+  userId,
+  userEmail,
 }) => {
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef(null);
@@ -1527,6 +1565,8 @@ const ChatFooter = ({
               <ModelSelectorMenu
                 selectedProvider={selectedProvider}
                 onSelectProvider={onSelectProvider}
+                userId={userId}
+                userEmail={userEmail}
               />
               <button
                 type="button"

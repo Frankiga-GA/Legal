@@ -114,7 +114,7 @@ const LoginPage = ({ onLogin, onBack }) => {
         }
 
         const result = await signUpWithEmail({ email, password, fullName, dni, company });
-        
+
         // Si el usuario ya existe en Supabase, retorna user con identities vacio y session null
         if (result.user && (!result.user.identities || result.user.identities.length === 0)) {
           setError('Este correo ya está registrado en LUSTI. Por favor, inicia sesión con tu contraseña o recupérala si la olvidaste.');
@@ -128,7 +128,7 @@ const LoginPage = ({ onLogin, onBack }) => {
           setMode('confirm');
           return;
         }
-        
+
         persistSessionPrefs();
         onLogin(result.session);
         return;
@@ -348,31 +348,31 @@ const LoginPage = ({ onLogin, onBack }) => {
                     <>
                       <Field
                         icon={User}
-                    label="Nombre Completo"
-                    type="text"
-                    value={fullName}
-                    onChange={setFullName}
-                    placeholder="Ej. Maria Lopez"
-                    autoComplete="name"
-                  />
-                  <Field
-                    icon={Hash}
-                    label="DNI"
-                    type="text"
-                    value={dni}
-                    onChange={setDni}
-                    placeholder="Ej. 12345678"
-                    autoComplete="off"
-                  />
-                  <Field
-                    icon={Briefcase}
-                    label="Estudio / Empresa (Opcional)"
-                    type="text"
-                    value={company}
-                    onChange={setCompany}
-                    placeholder="Ej. Lopez & Asociados"
-                    autoComplete="organization"
-                  />
+                        label="Nombre Completo"
+                        type="text"
+                        value={fullName}
+                        onChange={setFullName}
+                        placeholder="Ej. Maria Lopez"
+                        autoComplete="name"
+                      />
+                      <Field
+                        icon={Hash}
+                        label="DNI"
+                        type="text"
+                        value={dni}
+                        onChange={setDni}
+                        placeholder="Ej. 12345678"
+                        autoComplete="off"
+                      />
+                      <Field
+                        icon={Briefcase}
+                        label="Estudio / Empresa (Opcional)"
+                        type="text"
+                        value={company}
+                        onChange={setCompany}
+                        placeholder="Ej. Lopez & Asociados"
+                        autoComplete="organization"
+                      />
                     </>
                   )}
                 </>
@@ -453,7 +453,7 @@ const LoginPage = ({ onLogin, onBack }) => {
                       O continuar con
                     </div>
                   </div>
-                  
+
                   <button
                     type="button"
                     onClick={handleGoogleLogin}
@@ -541,11 +541,10 @@ const ModeButton = ({ active, children, onClick }) => (
   <button
     type="button"
     onClick={onClick}
-    className={`rounded-lg px-4 py-3 text-[10px] font-bold uppercase tracking-[0.16em] transition-all ${
-      active
+    className={`rounded-lg px-4 py-3 text-[10px] font-bold uppercase tracking-[0.16em] transition-all ${active
         ? 'bg-brand-ivory text-brand-black'
         : 'text-brand-accent/45 hover:bg-white/[0.04] hover:text-brand-ivory'
-    }`}
+      }`}
   >
     {children}
   </button>
@@ -609,9 +608,8 @@ const PasswordStrength = ({ strength }) => (
       {[0, 1, 2, 3].map((idx) => (
         <div
           key={idx}
-          className={`flex-1 rounded-full transition-colors ${
-            idx < strength.score ? strength.barClass : 'bg-white/[0.06]'
-          }`}
+          className={`flex-1 rounded-full transition-colors ${idx < strength.score ? strength.barClass : 'bg-white/[0.06]'
+            }`}
         />
       ))}
     </div>
@@ -640,9 +638,9 @@ const evaluatePasswordStrength = (pwd = '') => {
   if (/[^A-Za-z0-9]/.test(pwd)) score += 1; else suggestions.push('Agrega un simbolo (!@#$, etc.)');
 
   const levels = [
-    { label: 'Debil',  barClass: 'bg-red-500',    textClass: 'text-red-300',    dotClass: 'bg-red-400' },
+    { label: 'Debil', barClass: 'bg-red-500', textClass: 'text-red-300', dotClass: 'bg-red-400' },
     { label: 'Aceptable', barClass: 'bg-amber-500', textClass: 'text-amber-300', dotClass: 'bg-amber-400' },
-    { label: 'Buena',  barClass: 'bg-sky-500',    textClass: 'text-sky-300',    dotClass: 'bg-sky-400' },
+    { label: 'Buena', barClass: 'bg-sky-500', textClass: 'text-sky-300', dotClass: 'bg-sky-400' },
     { label: 'Fuerte', barClass: 'bg-emerald-500', textClass: 'text-emerald-300', dotClass: 'bg-emerald-400' },
   ];
   return { score, ...levels[Math.max(0, score - 1)] || levels[0], suggestions };

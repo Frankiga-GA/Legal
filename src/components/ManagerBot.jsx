@@ -32,7 +32,7 @@ import toast from 'react-hot-toast';
 import { generateMagicPrompt } from '../services/geminiService';
 import { getStoredDriveToken, listDriveFolders, listDriveChildren, downloadDriveFileAsFile, DRIVE_TEXT_MIME_TYPES } from '../services/googleDriveService';
 import { uploadDocumentToBackend } from '../services/documentBackendService';
-import { loadBaseAgents, getUserPlan, isAgentAllowed } from '../services/subscriptionStore';
+import { loadBaseAgents, getUserPlan, isAgentAllowed, syncSubscriptionFromSupabase } from '../services/subscriptionStore';
 import {
   PROMPT_CATEGORIES,
   copyPromptToClipboard,
@@ -230,12 +230,12 @@ const CustomSelect = ({ value, onChange, options, placeholder = 'Seleccionar...'
   );
 };
 
-const ManagerBot = ({ onUseInChat }) => {
+const ManagerBot = ({ onUseInChat, userId, userEmail }) => {
   const [activeTab, setActiveTab] = useState('assistants');
   const [assistants, setAssistants] = useState([]);
   const [prompts, setPrompts] = useState([]);
   const [baseAgents, setBaseAgents] = useState(() => loadBaseAgents().filter((a) => a.active));
-  const [userPlan, setUserPlan] = useState(() => getUserPlan());
+  const [userPlan, setUserPlan] = useState(() => getUserPlan(userId, userEmail));
   const [searchTerm, setSearchTerm] = useState('');
   const [editingAssistant, setEditingAssistant] = useState(null);
   const [editingPrompt, setEditingPrompt] = useState(null);
@@ -257,25 +257,28 @@ const ManagerBot = ({ onUseInChat }) => {
       setAssistants(a);
       setPrompts(p);
       setBaseAgents(loadBaseAgents().filter((a) => a.active));
-      setUserPlan(getUserPlan());
+      setUserPlan(getUserPlan(userId, userEmail));
     } finally {
       setIsLoading(false);
     }
   };
 
   useEffect(() => {
+    syncSubscriptionFromSupabase().catch(() => {});
     refresh();
     const handleUpdate = () => {
       setBaseAgents(loadBaseAgents().filter((a) => a.active));
-      setUserPlan(getUserPlan());
+      setUserPlan(getUserPlan(userId, userEmail));
     };
     window.addEventListener('lusti-base-agents-updated', handleUpdate);
+    window.addEventListener('lusti-plans-updated', handleUpdate);
     window.addEventListener('lusti-user-plan-changed', handleUpdate);
     return () => {
       window.removeEventListener('lusti-base-agents-updated', handleUpdate);
+      window.removeEventListener('lusti-plans-updated', handleUpdate);
       window.removeEventListener('lusti-user-plan-changed', handleUpdate);
     };
-  }, []);
+  }, [userId, userEmail]);
 
   const flash = (type, text) => {
     setActionMessage({ type, text });
@@ -284,13 +287,20 @@ const ManagerBot = ({ onUseInChat }) => {
 
   const filteredBaseAgents = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
-    if (!term) return baseAgents;
-    return baseAgents.filter((item) =>
-      [item.name, item.description, item.specialty, item.badge]
-        .filter(Boolean)
-        .some((field) => field.toLowerCase().includes(term))
-    );
-  }, [baseAgents, searchTerm]);
+    const list = term
+      ? baseAgents.filter((item) =>
+          [item.name, item.description, item.specialty, item.badge]
+            .filter(Boolean)
+            .some((field) => field.toLowerCase().includes(term))
+        )
+      : baseAgents;
+
+    return [...list].sort((a, b) => {
+      const allowedA = isAgentAllowed(a.id, userPlan) ? 0 : 1;
+      const allowedB = isAgentAllowed(b.id, userPlan) ? 0 : 1;
+      return allowedA - allowedB;
+    });
+  }, [baseAgents, searchTerm, userPlan]);
 
   const filteredAssistants = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();

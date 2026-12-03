@@ -4,7 +4,14 @@
 // Sistema de Planes de Suscripción, Módulos y Agentes Base del Sistema (Lusti)
 // Permite al Super Administrador habilitar/deshabilitar módulos, configurar
 // planes y seleccionar qué agentes IA están disponibles en cada plan.
+// Persistido en Supabase Cloud Storage con caché local para rendimiento instantáneo.
 // =============================================================================
+
+import { isSupabaseConfigured, supabase } from '../utils/supabase';
+
+const STORAGE_BUCKET = 'case-documents';
+const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL || 'https://hpxtnzcnvtqinchqarms.supabase.co').replace(/\/+$/, '');
+const BACKEND_URL = '/api';
 
 export const SYSTEM_MODULES = [
   { id: 'dashboard', label: 'Dashboard', desc: 'Panel de control con métricas, estadísticas y expedientes prioritarios' },
@@ -275,7 +282,7 @@ export const isSuperAdmin = (email, userRole = null) => {
 };
 
 // =============================================================================
-// Gestión de Planes
+// Gestión de Planes (Persistencia en Supabase Cloud + LocalStorage)
 // =============================================================================
 export const loadPlans = () => {
   if (typeof window === 'undefined') return DEFAULT_PLANS;
@@ -289,17 +296,93 @@ export const loadPlans = () => {
   }
 };
 
-export const savePlans = (plans) => {
+const setLocalPlans = (plans) => {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(STORAGE_KEYS.PLANS, JSON.stringify(plans));
     window.dispatchEvent(new CustomEvent('lusti-plans-updated'));
   } catch (err) {
-    console.error('Error guardando planes:', err);
+    console.error('Error guardando planes localmente:', err);
   }
 };
 
-export const savePlan = (plan) => {
+export const savePlansToSupabase = async (plans) => {
+  // 1. Priorizar backend (/api/system/plans) con SUPABASE_SERVICE_ROLE_KEY (sin bloqueo RLS)
+  try {
+    const res = await fetch(`${BACKEND_URL}/system/plans`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plans }),
+    });
+    if (res.ok) return true;
+  } catch (err) {
+    console.warn('[subscriptionStore] Fallo POST /api/system/plans:', err);
+  }
+
+  // 2. Respaldo directo a Supabase Storage si backend no responde
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const jsonStr = JSON.stringify(plans, null, 2);
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const { error } = await supabase.storage
+        .from(STORAGE_BUCKET)
+        .upload('system/subscription_plans.json', blob, { upsert: true, cacheControl: '0' });
+      if (!error) return true;
+    } catch (err) {
+      console.warn('[subscriptionStore] Fallo al subir planes a Supabase Storage:', err);
+    }
+  }
+
+  return false;
+};
+
+export const fetchPlansFromSupabase = async () => {
+  if (typeof window === 'undefined') return null;
+  let remotePlans = null;
+
+  // 1. Priorizar lectura autenticada y sin caché desde backend
+  try {
+    const res = await fetch(`${BACKEND_URL}/system/plans`, { cache: 'no-store' });
+    if (res.ok) {
+      const body = await res.json();
+      if (Array.isArray(body?.plans) && body.plans.length > 0) {
+        remotePlans = body.plans;
+      }
+    }
+  } catch {}
+
+  // 2. Respaldo desde URL pública de Supabase Storage
+  if (!remotePlans) {
+    try {
+      const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${STORAGE_BUCKET}/system/subscription_plans.json?t=${Date.now()}`;
+      const res = await fetch(publicUrl, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          remotePlans = data;
+        }
+      }
+    } catch {}
+  }
+
+  if (remotePlans) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.PLANS, JSON.stringify(remotePlans));
+      window.dispatchEvent(new CustomEvent('lusti-plans-updated'));
+    } catch {}
+    return remotePlans;
+  }
+  return null;
+};
+
+export const savePlans = (plans) => {
+  setLocalPlans(plans);
+  savePlansToSupabase(plans).catch((err) =>
+    console.warn('[subscriptionStore] No se pudo sincronizar planes en la nube:', err)
+  );
+};
+
+export const savePlan = async (plan) => {
   const plans = loadPlans();
   const index = plans.findIndex((p) => p.id === plan.id);
   let updated;
@@ -309,27 +392,33 @@ export const savePlan = (plan) => {
   } else {
     updated = [...plans, { ...plan, createdAt: new Date().toISOString() }];
   }
-  savePlans(updated);
+  setLocalPlans(updated);
+  const ok = await savePlansToSupabase(updated);
+  if (!ok) throw new Error('No se pudo guardar el plan en la base de datos de Supabase.');
   return updated;
 };
 
-export const deletePlan = (planId) => {
+export const deletePlan = async (planId) => {
   const plans = loadPlans();
   if (plans.length <= 1) {
     throw new Error('No puedes eliminar el único plan activo.');
   }
   const updated = plans.filter((p) => p.id !== planId);
-  savePlans(updated);
+  setLocalPlans(updated);
+  const ok = await savePlansToSupabase(updated);
+  if (!ok) throw new Error('No se pudo eliminar el plan en Supabase.');
   return updated;
 };
 
-export const resetDefaultPlans = () => {
-  savePlans(DEFAULT_PLANS);
+export const resetDefaultPlans = async () => {
+  setLocalPlans(DEFAULT_PLANS);
+  const ok = await savePlansToSupabase(DEFAULT_PLANS);
+  if (!ok) throw new Error('No se pudieron restablecer los planes en Supabase.');
   return DEFAULT_PLANS;
 };
 
 // =============================================================================
-// Gestión de Agentes Base del Sistema
+// Gestión de Agentes Base del Sistema (Persistencia en Supabase Cloud + LocalStorage)
 // =============================================================================
 export const loadBaseAgents = () => {
   if (typeof window === 'undefined') return DEFAULT_BASE_AGENTS;
@@ -343,17 +432,93 @@ export const loadBaseAgents = () => {
   }
 };
 
-export const saveBaseAgents = (agents) => {
+const setLocalBaseAgents = (agents) => {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(STORAGE_KEYS.BASE_AGENTS, JSON.stringify(agents));
     window.dispatchEvent(new CustomEvent('lusti-base-agents-updated'));
   } catch (err) {
-    console.error('Error guardando agentes base:', err);
+    console.error('Error guardando agentes base localmente:', err);
   }
 };
 
-export const saveBaseAgent = (agent) => {
+export const saveBaseAgentsToSupabase = async (agents) => {
+  // 1. Priorizar backend (/api/system/base-agents) con SUPABASE_SERVICE_ROLE_KEY
+  try {
+    const res = await fetch(`${BACKEND_URL}/system/base-agents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agents }),
+    });
+    if (res.ok) return true;
+  } catch (err) {
+    console.warn('[subscriptionStore] Fallo POST /api/system/base-agents:', err);
+  }
+
+  // 2. Respaldo directo a Supabase Storage
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const jsonStr = JSON.stringify(agents, null, 2);
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const { error } = await supabase.storage
+        .from(STORAGE_BUCKET)
+        .upload('system/base_agents.json', blob, { upsert: true, cacheControl: '0' });
+      if (!error) return true;
+    } catch (err) {
+      console.warn('[subscriptionStore] Fallo al subir agentes a Supabase Storage:', err);
+    }
+  }
+
+  return false;
+};
+
+export const fetchBaseAgentsFromSupabase = async () => {
+  if (typeof window === 'undefined') return null;
+  let remoteAgents = null;
+
+  // 1. Priorizar lectura autenticada y sin caché desde backend
+  try {
+    const res = await fetch(`${BACKEND_URL}/system/base-agents`, { cache: 'no-store' });
+    if (res.ok) {
+      const body = await res.json();
+      if (Array.isArray(body?.agents) && body.agents.length > 0) {
+        remoteAgents = body.agents;
+      }
+    }
+  } catch {}
+
+  // 2. Respaldo desde URL pública de Supabase Storage
+  if (!remoteAgents) {
+    try {
+      const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${STORAGE_BUCKET}/system/base_agents.json?t=${Date.now()}`;
+      const res = await fetch(publicUrl, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          remoteAgents = data;
+        }
+      }
+    } catch {}
+  }
+
+  if (remoteAgents) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.BASE_AGENTS, JSON.stringify(remoteAgents));
+      window.dispatchEvent(new CustomEvent('lusti-base-agents-updated'));
+    } catch {}
+    return remoteAgents;
+  }
+  return null;
+};
+
+export const saveBaseAgents = (agents) => {
+  setLocalBaseAgents(agents);
+  saveBaseAgentsToSupabase(agents).catch((err) =>
+    console.warn('[subscriptionStore] No se pudo sincronizar agentes base en la nube:', err)
+  );
+};
+
+export const saveBaseAgent = async (agent) => {
   const agents = loadBaseAgents();
   const index = agents.findIndex((a) => a.id === agent.id);
   let updated;
@@ -364,32 +529,127 @@ export const saveBaseAgent = (agent) => {
     const id = agent.id || `agent_${Date.now()}`;
     updated = [...agents, { ...agent, id, active: agent.active ?? true, createdAt: new Date().toISOString() }];
   }
-  saveBaseAgents(updated);
+  setLocalBaseAgents(updated);
+  const ok = await saveBaseAgentsToSupabase(updated);
+  if (!ok) throw new Error('No se pudo guardar el agente en la base de datos de Supabase.');
   return updated;
 };
 
-export const toggleBaseAgentActive = (agentId) => {
+export const toggleBaseAgentActive = async (agentId) => {
   const agents = loadBaseAgents();
   const updated = agents.map((a) => (a.id === agentId ? { ...a, active: !a.active } : a));
-  saveBaseAgents(updated);
+  setLocalBaseAgents(updated);
+  const ok = await saveBaseAgentsToSupabase(updated);
+  if (!ok) throw new Error('No se pudo actualizar el estado del agente en Supabase.');
   return updated;
 };
 
-export const deleteBaseAgent = (agentId) => {
+export const deleteBaseAgent = async (agentId) => {
   const agents = loadBaseAgents();
   const updated = agents.filter((a) => a.id !== agentId);
-  saveBaseAgents(updated);
+  setLocalBaseAgents(updated);
+  const ok = await saveBaseAgentsToSupabase(updated);
+  if (!ok) throw new Error('No se pudo eliminar el agente en Supabase.');
   return updated;
 };
 
-export const resetDefaultBaseAgents = () => {
-  saveBaseAgents(DEFAULT_BASE_AGENTS);
+export const resetDefaultBaseAgents = async () => {
+  setLocalBaseAgents(DEFAULT_BASE_AGENTS);
+  const ok = await saveBaseAgentsToSupabase(DEFAULT_BASE_AGENTS);
+  if (!ok) throw new Error('No se pudieron restablecer los agentes base en Supabase.');
   return DEFAULT_BASE_AGENTS;
 };
 
 // =============================================================================
-// Asignación y Consulta de Plan por Usuario
+// Asignación y Consulta de Plan por Usuario (Persistencia en Supabase Cloud)
 // =============================================================================
+export const saveUserPlansToSupabase = async (assignments) => {
+  // 1. Priorizar backend (/api/system/user-plans)
+  try {
+    const res = await fetch(`${BACKEND_URL}/system/user-plans`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assignments }),
+    });
+    if (res.ok) return true;
+  } catch (err) {
+    console.warn('[subscriptionStore] Fallo POST /api/system/user-plans:', err);
+  }
+
+  // 2. Respaldo directo a Supabase Storage
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const jsonStr = JSON.stringify(assignments, null, 2);
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const { error } = await supabase.storage
+        .from(STORAGE_BUCKET)
+        .upload('system/user_plans.json', blob, { upsert: true, cacheControl: '0' });
+      if (!error) return true;
+    } catch {}
+  }
+
+  return false;
+};
+
+export const fetchUserPlansFromSupabase = async () => {
+  if (typeof window === 'undefined') return null;
+  let remoteAssignments = null;
+
+  // 1. Priorizar backend
+  try {
+    const res = await fetch(`${BACKEND_URL}/system/user-plans`, { cache: 'no-store' });
+    if (res.ok) {
+      const body = await res.json();
+      if (body?.assignments && typeof body.assignments === 'object') {
+        remoteAssignments = body.assignments;
+      }
+    }
+  } catch {}
+
+  // 2. Respaldo desde URL pública
+  if (!remoteAssignments) {
+    try {
+      const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${STORAGE_BUCKET}/system/user_plans.json?t=${Date.now()}`;
+      const res = await fetch(publicUrl, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && typeof data === 'object') {
+          remoteAssignments = data;
+        }
+      }
+    } catch {}
+  }
+
+  if (remoteAssignments) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.USER_PLANS, JSON.stringify(remoteAssignments));
+      window.dispatchEvent(new CustomEvent('lusti-user-plan-changed'));
+    } catch {}
+    return remoteAssignments;
+  }
+  return null;
+};
+
+// Sincronización completa desde Supabase Cloud
+export const syncSubscriptionFromSupabase = async () => {
+  try {
+    await Promise.allSettled([
+      fetchBaseAgentsFromSupabase(),
+      fetchPlansFromSupabase(),
+      fetchUserPlansFromSupabase(),
+    ]);
+  } catch (err) {
+    console.warn('[subscriptionStore] Error en sincronización inicial de Supabase:', err);
+  }
+};
+
+// Disparar sincronización inicial automática en segundo plano
+if (typeof window !== 'undefined') {
+  setTimeout(() => {
+    syncSubscriptionFromSupabase();
+  }, 100);
+}
+
 export const getUserPlan = (userId, userEmail) => {
   const plans = loadPlans();
 
@@ -427,15 +687,15 @@ export const getUserPlan = (userId, userEmail) => {
   return plans.find((p) => p.id === 'basico') || plans[0] || DEFAULT_PLANS[0];
 };
 
-export const assignPlanToUser = (userEmailOrId, planId) => {
+export const assignPlanToUser = async (userEmailOrId, planId) => {
   if (typeof window === 'undefined' || !userEmailOrId) return;
-  try {
-    const assignments = JSON.parse(localStorage.getItem(STORAGE_KEYS.USER_PLANS) || '{}');
-    assignments[userEmailOrId.toLowerCase().trim()] = planId;
-    localStorage.setItem(STORAGE_KEYS.USER_PLANS, JSON.stringify(assignments));
-    window.dispatchEvent(new CustomEvent('lusti-user-plan-changed', { detail: { userEmailOrId, planId } }));
-  } catch (err) {
-    console.error('Error asignando plan:', err);
+  const assignments = JSON.parse(localStorage.getItem(STORAGE_KEYS.USER_PLANS) || '{}');
+  assignments[userEmailOrId.toLowerCase().trim()] = planId;
+  localStorage.setItem(STORAGE_KEYS.USER_PLANS, JSON.stringify(assignments));
+  window.dispatchEvent(new CustomEvent('lusti-user-plan-changed', { detail: { userEmailOrId, planId } }));
+  const ok = await saveUserPlansToSupabase(assignments);
+  if (!ok) {
+    throw new Error('No se pudo guardar la asignación del plan en Supabase.');
   }
 };
 
@@ -455,7 +715,7 @@ export const getSimulatorPlanOverride = () => {
 };
 
 // =============================================================================
-// Verificadores de Permisos
+// Verificadores de Permisos (Controlados por la configuración del Super Admin)
 // =============================================================================
 export const isModuleAllowed = (moduleId, plan) => {
   if (!plan) return true;

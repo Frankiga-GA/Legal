@@ -42,6 +42,7 @@ import {
   addKnowledgeDocument,
   deleteKnowledgeDocument,
   toggleKnowledgeDocument,
+  fetchKnowledgeFromSupabase,
 } from '../services/agentKnowledgeStore';
 import {
   SYSTEM_MODULES,
@@ -58,6 +59,7 @@ import {
   assignPlanToUser,
   setSimulatorPlanOverride,
   getSimulatorPlanOverride,
+  syncSubscriptionFromSupabase,
 } from '../services/subscriptionStore';
 
 const SPECIALTY_OPTIONS = [
@@ -105,9 +107,13 @@ export default function AdminPanel({ userEmail }) {
     setPlans(loadPlans());
     setBaseAgents(loadBaseAgents());
     setSimulatorPlan(getSimulatorPlanOverride());
+    try {
+      setAssignedUsers(JSON.parse(localStorage.getItem('lusti_user_plans_v1') || '{}'));
+    } catch {}
   };
 
   useEffect(() => {
+    syncSubscriptionFromSupabase();
     window.addEventListener('lusti-plans-updated', reloadData);
     window.addEventListener('lusti-base-agents-updated', reloadData);
     window.addEventListener('lusti-user-plan-changed', reloadData);
@@ -140,22 +146,29 @@ export default function AdminPanel({ userEmail }) {
     }
   };
 
-  const handleSavePlan = () => {
+  const handleSavePlan = async () => {
     if (!planForm.name?.trim()) {
       toast.error('El nombre del plan es obligatorio');
       return;
     }
-    savePlan(planForm);
-    toast.success(`Plan "${planForm.name}" guardado exitosamente`);
-    setEditingPlan(null);
-    setPlanForm(null);
-    reloadData();
+    const toastId = toast.loading('Guardando y sincronizando plan en Supabase Cloud...');
+    try {
+      await savePlan(planForm);
+      toast.dismiss(toastId);
+      toast.success(`Plan "${planForm.name}" guardado y sincronizado en Supabase`);
+      setEditingPlan(null);
+      setPlanForm(null);
+      reloadData();
+    } catch (err) {
+      toast.dismiss(toastId);
+      toast.error('Error al guardar plan: ' + (err?.message || 'Error'));
+    }
   };
 
-  const handleDeletePlan = (planId) => {
+  const handleDeletePlan = async (planId) => {
     try {
-      deletePlan(planId);
-      toast.success('Plan eliminado');
+      await deletePlan(planId);
+      toast.success('Plan eliminado y sincronizado en Supabase');
       reloadData();
     } catch (err) {
       toast.error(err.message);
@@ -168,6 +181,10 @@ export default function AdminPanel({ userEmail }) {
       setEditingAgent(agent);
       setAgentForm({ ...agent });
       setAgentDocs(listKnowledgeDocuments(agent.id));
+      // Sincronizar documentos actualizados desde Supabase Cloud
+      fetchKnowledgeFromSupabase(agent.id).then((docs) => {
+        if (Array.isArray(docs)) setAgentDocs(docs);
+      }).catch(() => {});
     } else {
       const newId = `agente_${Date.now()}`;
       setEditingAgent({ isNew: true });
@@ -198,12 +215,12 @@ export default function AdminPanel({ userEmail }) {
       return;
     }
     setIsUploadingAvatar(true);
-    const toastId = toast.loading('Procesando imagen del agente...');
+    const toastId = toast.loading('Subiendo imagen a Supabase Storage...');
     try {
       const url = await uploadAssistantAvatar(file);
       setAgentForm((prev) => ({ ...prev, avatarUrl: url }));
       toast.dismiss(toastId);
-      toast.success('Imagen del agente lista.');
+      toast.success('Imagen del agente guardada en Supabase Storage.');
     } catch (err) {
       toast.dismiss(toastId);
       toast.error('Error al procesar la imagen: ' + (err?.message || 'Error'));
@@ -220,7 +237,7 @@ export default function AdminPanel({ userEmail }) {
       return;
     }
     setIsUploadingDoc(true);
-    const toastId = toast.loading(`Extrayendo texto de "${file.name}"...`);
+    const toastId = toast.loading(`Extrayendo texto y guardando "${file.name}" en Supabase...`);
     try {
       let extractedText = '';
       try {
@@ -240,7 +257,7 @@ export default function AdminPanel({ userEmail }) {
         return;
       }
 
-      addKnowledgeDocument(agentForm.id, {
+      await addKnowledgeDocument(agentForm.id, {
         name: file.name,
         size: file.size,
         type: file.type || 'application/pdf',
@@ -249,7 +266,7 @@ export default function AdminPanel({ userEmail }) {
 
       setAgentDocs(listKnowledgeDocuments(agentForm.id));
       toast.dismiss(toastId);
-      toast.success(`Documento "${file.name}" agregado a la base de conocimiento.`);
+      toast.success(`Documento "${file.name}" guardado y sincronizado en Supabase Cloud.`);
     } catch (err) {
       toast.dismiss(toastId);
       toast.error('Error al subir documento: ' + (err?.message || 'Error'));
@@ -259,51 +276,73 @@ export default function AdminPanel({ userEmail }) {
     }
   };
 
-  const handleDeleteDoc = (docId) => {
-    deleteKnowledgeDocument(agentForm.id, docId);
+  const handleDeleteDoc = async (docId) => {
+    await deleteKnowledgeDocument(agentForm.id, docId);
     setAgentDocs(listKnowledgeDocuments(agentForm.id));
-    toast.success('Documento eliminado.');
+    toast.success('Documento eliminado de Supabase.');
   };
 
-  const handleToggleDoc = (docId) => {
-    toggleKnowledgeDocument(agentForm.id, docId);
+  const handleToggleDoc = async (docId) => {
+    await toggleKnowledgeDocument(agentForm.id, docId);
     setAgentDocs(listKnowledgeDocuments(agentForm.id));
   };
 
-  const handleSaveAgent = () => {
+  const handleSaveAgent = async () => {
     if (!agentForm.name?.trim()) {
       toast.error('El nombre del agente es obligatorio');
       return;
     }
-    saveBaseAgent(agentForm);
-    toast.success(`Agente base "${agentForm.name}" guardado`);
-    setEditingAgent(null);
-    setAgentForm(null);
-    reloadData();
+    const toastId = toast.loading('Guardando agente en Supabase Cloud...');
+    try {
+      await saveBaseAgent(agentForm);
+      toast.dismiss(toastId);
+      toast.success(`Agente base "${agentForm.name}" guardado y sincronizado en Supabase Cloud`);
+      setEditingAgent(null);
+      setAgentForm(null);
+      reloadData();
+    } catch (err) {
+      toast.dismiss(toastId);
+      toast.error('Error al guardar: ' + (err?.message || 'Error'));
+    }
   };
 
-  const handleDeleteAgent = (agentId) => {
-    deleteBaseAgent(agentId);
-    toast.success('Agente base eliminado');
-    reloadData();
+  const handleDeleteAgent = async (agentId) => {
+    try {
+      await deleteBaseAgent(agentId);
+      toast.success('Agente base eliminado de Supabase');
+      reloadData();
+    } catch (err) {
+      toast.error(err.message);
+    }
   };
 
-  const handleToggleAgent = (agentId) => {
-    toggleBaseAgentActive(agentId);
-    reloadData();
+  const handleToggleAgent = async (agentId) => {
+    try {
+      await toggleBaseAgentActive(agentId);
+      reloadData();
+    } catch (err) {
+      toast.error(err.message);
+    }
   };
 
   // Asignar Plan a Usuario
-  const handleAssignUser = (e) => {
+  const handleAssignUser = async (e) => {
     e.preventDefault();
     if (!assignEmail.trim()) {
       toast.error('Ingresa un correo electrónico');
       return;
     }
-    assignPlanToUser(assignEmail.trim(), assignPlanId);
-    toast.success(`Plan asignado a ${assignEmail}`);
-    setAssignEmail('');
-    setAssignedUsers(JSON.parse(localStorage.getItem('lusti_user_plans_v1') || '{}'));
+    const toastId = toast.loading('Asignando plan en Supabase Cloud...');
+    try {
+      await assignPlanToUser(assignEmail.trim(), assignPlanId);
+      toast.dismiss(toastId);
+      toast.success(`Plan asignado a ${assignEmail} y sincronizado en Supabase`);
+      setAssignEmail('');
+      setAssignedUsers(JSON.parse(localStorage.getItem('lusti_user_plans_v1') || '{}'));
+    } catch (err) {
+      toast.dismiss(toastId);
+      toast.error('Error al asignar plan: ' + err.message);
+    }
   };
 
   // Simulador de plan

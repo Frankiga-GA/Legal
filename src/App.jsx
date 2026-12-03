@@ -27,6 +27,7 @@ import { setPendingAiInput, setActiveAssistant } from './services/aiBridge';
 import { loadCases } from './services/caseStore';
 import { loadAllPreferencesAsync } from './services/userPreferencesStore';
 import { checkDeadlinesAndNotify } from './services/notificationService';
+import { syncSubscriptionFromSupabase } from './services/subscriptionStore';
 
 // Simple Error Boundary to catch render errors
 class ErrorBoundary extends React.Component {
@@ -278,6 +279,7 @@ function App() {
 
   const handleLogin = (nextSession) => {
     setSession(nextSession);
+    syncSubscriptionFromSupabase().catch(() => {});
     setActiveTab('dashboard');
     window.history.pushState({}, '', '/dashboard');
     setIsLanding(false);
@@ -351,8 +353,8 @@ function App() {
       );
       case 'case-workspace': return <CaseWorkspace caseId={activeCaseId} onClose={() => setActiveTab('library')} />;
       case 'library': return <CaseLibrary setActiveTab={setActiveTab} onOpenCase={(id) => { setActiveCaseId(id); setActiveTab('case-workspace'); }} userId={session?.user?.id} focusTab={libraryFocusTab} onFocusTabChange={setLibraryFocusTab} />;
-      case 'ai-chat': return <ManagerBot onUseInChat={openGlobalChat} />;
-      case 'global-chat': return <GlobalChat onBack={() => setActiveTab('ai-chat')} />;
+      case 'ai-chat': return <ManagerBot onUseInChat={openGlobalChat} userId={session?.user?.id} userEmail={session?.user?.email} />;
+      case 'global-chat': return <GlobalChat onBack={() => setActiveTab('ai-chat')} userId={session?.user?.id} userEmail={session?.user?.email} />;
       case 'elperuano': return <ElPeruano />;
       case 'calendar': return (
         <CalendarView
