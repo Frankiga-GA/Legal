@@ -183,11 +183,10 @@ const CustomSelect = ({ value, onChange, options, placeholder = 'Seleccionar...'
         onClick={() => setOpen((prev) => !prev)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className={`flex w-full items-center justify-between gap-3 rounded-xl border bg-white/[0.02] px-4 py-3 text-left text-sm transition-colors ${
-          open
+        className={`flex w-full items-center justify-between gap-3 rounded-xl border bg-white/[0.02] px-4 py-3 text-left text-sm transition-colors ${open
             ? 'border-brand-gold/40 text-brand-ivory'
             : 'border-white/[0.08] text-brand-ivory hover:border-white/[0.15]'
-        }`}
+          }`}
       >
         <span className={current ? 'text-brand-ivory' : 'text-brand-accent/40'}>
           {current ? current.label : placeholder}
@@ -211,11 +210,10 @@ const CustomSelect = ({ value, onChange, options, placeholder = 'Seleccionar...'
                       setOpen(false);
                     }}
                     onMouseEnter={() => setHighlighted(index)}
-                    className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors ${
-                      isHighlighted
+                    className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors ${isHighlighted
                         ? 'bg-brand-gold/10 text-brand-ivory'
                         : 'text-brand-accent hover:bg-white/[0.04] hover:text-brand-ivory'
-                    }`}
+                      }`}
                   >
                     <span className="font-light">{opt.label}</span>
                     {isSelected ? <Check className="h-4 w-4 text-brand-gold" /> : null}
@@ -264,7 +262,7 @@ const ManagerBot = ({ onUseInChat, userId, userEmail }) => {
   };
 
   useEffect(() => {
-    syncSubscriptionFromSupabase().catch(() => {});
+    syncSubscriptionFromSupabase().catch(() => { });
     refresh();
     const handleUpdate = () => {
       setBaseAgents(loadBaseAgents().filter((a) => a.active));
@@ -289,10 +287,10 @@ const ManagerBot = ({ onUseInChat, userId, userEmail }) => {
     const term = searchTerm.trim().toLowerCase();
     const list = term
       ? baseAgents.filter((item) =>
-          [item.name, item.description, item.specialty, item.badge]
-            .filter(Boolean)
-            .some((field) => field.toLowerCase().includes(term))
-        )
+        [item.name, item.description, item.specialty, item.badge]
+          .filter(Boolean)
+          .some((field) => field.toLowerCase().includes(term))
+      )
       : baseAgents;
 
     return [...list].sort((a, b) => {
@@ -488,11 +486,10 @@ const ManagerBot = ({ onUseInChat, userId, userEmail }) => {
                     setActiveTab(tab.id);
                     setSearchTerm('');
                   }}
-                  className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
-                    isActive
+                  className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${isActive
                       ? 'bg-brand-gold/15 text-brand-gold'
                       : 'text-brand-accent hover:bg-white/[0.04] hover:text-brand-ivory'
-                  }`}
+                    }`}
                 >
                   <Icon className="h-4 w-4" />
                   {tab.label}
@@ -555,11 +552,10 @@ const ManagerBot = ({ onUseInChat, userId, userEmail }) => {
 
         {actionMessage.text ? (
           <div
-            className={`rounded-lg border px-4 py-3 text-sm font-medium ${
-              actionMessage.type === 'ok'
+            className={`rounded-lg border px-4 py-3 text-sm font-medium ${actionMessage.type === 'ok'
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                 : 'border-red-500/30 bg-red-500/10 text-red-300'
-            }`}
+              }`}
           >
             {actionMessage.text}
           </div>
@@ -695,9 +691,8 @@ const ManagerBot = ({ onUseInChat, userId, userEmail }) => {
                       <button
                         key={item.id}
                         onClick={() => setSelectedDriveFile(item)}
-                        className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm transition-colors ${
-                          selectedDriveFile?.id === item.id ? 'bg-brand-gold/10 text-brand-ivory border border-brand-gold/30' : 'text-brand-accent hover:bg-white/[0.04] border border-transparent'
-                        }`}
+                        className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm transition-colors ${selectedDriveFile?.id === item.id ? 'bg-brand-gold/10 text-brand-ivory border border-brand-gold/30' : 'text-brand-accent hover:bg-white/[0.04] border border-transparent'
+                          }`}
                       >
                         <FileText className="h-4 w-4 text-brand-accent shrink-0" />
                         <span className="truncate text-left">{item.name}</span>
@@ -758,11 +753,10 @@ const AssistantsList = ({ baseAgents = [], items = [], userPlan, onEdit, onDelet
             return (
               <article
                 key={agent.id}
-                className={`group relative flex flex-col overflow-hidden rounded-2xl border bg-brand-dark transition-all duration-300 ${
-                  isAllowed
+                className={`group relative flex flex-col overflow-hidden rounded-2xl border bg-brand-dark transition-all duration-300 ${isAllowed
                     ? `${specUi.border} hover:shadow-2xl hover:-translate-y-1 border-white/[0.08]`
                     : 'border-white/[0.04] opacity-75'
-                }`}
+                  }`}
               >
                 {/* Mitad superior: Avatar / Icono */}
                 <div className="relative w-full h-44 sm:h-48 overflow-hidden bg-white/[0.02] flex items-center justify-center shrink-0">
@@ -793,23 +787,25 @@ const AssistantsList = ({ baseAgents = [], items = [], userPlan, onEdit, onDelet
                 </div>
 
                 {/* Mitad inferior: Información */}
-                <div className="relative flex flex-col flex-1 p-5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <h3 className="truncate text-base font-serif font-semibold text-brand-ivory group-hover:text-brand-gold transition-colors">
+                <div className="relative flex flex-col flex-1 p-4 sm:p-5">
+                  <div className="flex flex-col items-start gap-1.5">
+                    <div className="flex items-center gap-1.5 w-full">
+                      <h3 className="text-base font-serif font-semibold leading-snug text-brand-ivory group-hover:text-brand-gold transition-colors break-words">
                         {agent.name}
                       </h3>
                       <ShieldCheck className="h-3.5 w-3.5 text-brand-gold shrink-0" title="Agente oficial de Lusti" />
                     </div>
-                    <span className={`shrink-0 inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider border border-current/25 ${specUi.bg} ${specUi.color}`}>
-                      <Icon className="h-3 w-3" />
-                      {agent.badge || agent.specialty}
+                    <span className={`inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider border border-current/25 ${specUi.bg} ${specUi.color}`}>
+                      <Icon className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{agent.badge || agent.specialty}</span>
                     </span>
                   </div>
 
-                  <p className="mt-2 line-clamp-3 text-xs font-light leading-relaxed text-brand-accent">
-                    {agent.description}
-                  </p>
+                  {agent.description ? (
+                    <p className="mt-2.5 line-clamp-3 text-xs font-light leading-relaxed text-brand-accent">
+                      {agent.description}
+                    </p>
+                  ) : null}
 
                   <div className="mt-auto pt-4 border-t border-white/[0.06]">
                     {isAllowed ? (
@@ -902,18 +898,18 @@ const AssistantsList = ({ baseAgents = [], items = [], userPlan, onEdit, onDelet
                     )}
                   </div>
 
-                  <div className="relative flex flex-col flex-1 p-5">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="truncate text-base font-serif font-semibold text-brand-ivory group-hover:text-brand-gold transition-colors">
+                  <div className="relative flex flex-col flex-1 p-4 sm:p-5">
+                    <div className="flex flex-col items-start gap-1.5">
+                      <h3 className="text-base font-serif font-semibold leading-snug text-brand-ivory group-hover:text-brand-gold transition-colors break-words w-full">
                         {item.name}
                       </h3>
-                      <span className={`shrink-0 inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider border border-current/25 ${specUi.bg} ${specUi.color}`}>
-                        <Icon className="h-3 w-3" />
-                        {item.specialty || 'General'}
+                      <span className={`inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider border border-current/25 ${specUi.bg} ${specUi.color}`}>
+                        <Icon className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{item.specialty || 'General'}</span>
                       </span>
                     </div>
 
-                    <p className="mt-2 line-clamp-3 text-xs font-light leading-relaxed text-brand-accent">
+                    <p className="mt-2.5 line-clamp-3 text-xs font-light leading-relaxed text-brand-accent">
                       {item.description || 'Sin descripción'}
                     </p>
 
@@ -1243,7 +1239,7 @@ const AssistantForm = ({ initial, editingId, onClose, onSave, prompts }) => {
                 {showMagicInput ? 'Cerrar generador' : 'Generar con IA (Mágico)'}
               </button>
             </div>
-            
+
             {showMagicInput && (
               <div className="mt-3 flex gap-2 rounded-xl border border-purple-500/20 bg-purple-500/5 p-3">
                 <input

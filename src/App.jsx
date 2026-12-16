@@ -53,9 +53,15 @@ function App() {
   const publicPath = window.location.pathname.replace(/\/+$/, '') || '/';
   const validTabs = ['dashboard', 'case-workspace', 'library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings', 'admin'];
   const urlTab = publicPath.replace('/', '');
-  const [activeTab, setActiveTab] = useState(validTabs.includes(urlTab) ? urlTab : 'dashboard');
-  const [activeCaseId, setActiveCaseId] = useState(null);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const savedCaseId = typeof window !== 'undefined' ? window.localStorage.getItem('lusti_active_case_id') : null;
+  const initialTab = validTabs.includes(urlTab)
+    ? (urlTab === 'case-workspace' && !savedCaseId ? 'library' : urlTab)
+    : 'dashboard';
+  const [activeTab, setActiveTab] = useState(initialTab);
+  const [activeCaseId, setActiveCaseId] = useState(savedCaseId);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(
+    ['ai-chat', 'case-workspace', 'global-chat'].includes(initialTab)
+  );
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isLanding, setIsLanding] = useState(publicPath !== '/login');
   const [session, setSession] = useState(null);
@@ -322,7 +328,7 @@ function App() {
 
     const onPopState = () => {
       const currentUrlTab = window.location.pathname.replace('/', '');
-      if (['dashboard', 'case-workspace', 'library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings'].includes(currentUrlTab)) {
+      if (['dashboard', 'case-workspace', 'library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings', 'admin'].includes(currentUrlTab)) {
         setActiveTab(currentUrlTab);
       }
       if (!window.history.state?.app) {
@@ -334,11 +340,31 @@ function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [session]);
 
+  const handleTabChange = (tab) => {
+    setActiveTab(tab);
+    try {
+      window.history.pushState({ app: true }, '', `/${tab}`);
+    } catch {
+      /* noop */
+    }
+    setIsSidebarCollapsed(tab === 'ai-chat' || tab === 'case-workspace' || tab === 'global-chat');
+    setIsMobileMenuOpen(false);
+  };
+
+  const openCaseWorkspace = (id) => {
+    setActiveCaseId(id);
+    try {
+      if (id) window.localStorage.setItem('lusti_active_case_id', id);
+    } catch {
+      /* noop */
+    }
+    handleTabChange('case-workspace');
+  };
+
   const openGlobalChat = async ({ pendingInput = null, assistant = null } = {}) => {
     if (pendingInput) setPendingAiInput(pendingInput);
     if (assistant) setActiveAssistant(assistant);
-    setActiveTab('global-chat');
-    setIsSidebarCollapsed(true);
+    handleTabChange('global-chat');
     return true;
   };
 
@@ -346,19 +372,19 @@ function App() {
     switch (activeTab) {
       case 'dashboard': return (
         <Dashboard
-          setActiveTab={setActiveTab}
-          onOpenCase={(id) => { setActiveCaseId(id); setActiveTab('case-workspace'); }}
+          setActiveTab={handleTabChange}
+          onOpenCase={openCaseWorkspace}
           isDriveConnected={isDriveConnected}
         />
       );
-      case 'case-workspace': return <CaseWorkspace caseId={activeCaseId} onClose={() => setActiveTab('library')} />;
-      case 'library': return <CaseLibrary setActiveTab={setActiveTab} onOpenCase={(id) => { setActiveCaseId(id); setActiveTab('case-workspace'); }} userId={session?.user?.id} focusTab={libraryFocusTab} onFocusTabChange={setLibraryFocusTab} />;
+      case 'case-workspace': return <CaseWorkspace caseId={activeCaseId} session={session} onClose={() => handleTabChange('library')} />;
+      case 'library': return <CaseLibrary setActiveTab={handleTabChange} onOpenCase={openCaseWorkspace} userId={session?.user?.id} focusTab={libraryFocusTab} onFocusTabChange={setLibraryFocusTab} />;
       case 'ai-chat': return <ManagerBot onUseInChat={openGlobalChat} userId={session?.user?.id} userEmail={session?.user?.email} />;
-      case 'global-chat': return <GlobalChat onBack={() => setActiveTab('ai-chat')} userId={session?.user?.id} userEmail={session?.user?.email} />;
+      case 'global-chat': return <GlobalChat onBack={() => handleTabChange('ai-chat')} userId={session?.user?.id} userEmail={session?.user?.email} />;
       case 'elperuano': return <ElPeruano />;
       case 'calendar': return (
         <CalendarView
-          onOpenCase={(id) => { setActiveCaseId(id); setActiveTab('case-workspace'); }}
+          onOpenCase={openCaseWorkspace}
         />
       );
       case 'settings': return <Settings session={session} />;
@@ -375,13 +401,6 @@ function App() {
       return <div className="p-8 text-red-500">Error al cargar la sección. Por favor recarga la página.</div>;
     }
   }
-
-  const handleTabChange = (tab) => {
-    setActiveTab(tab);
-    window.history.pushState({ app: true }, '', `/${tab}`);
-    setIsSidebarCollapsed(tab === 'ai-chat' || tab === 'case-workspace' || tab === 'global-chat');
-    setIsMobileMenuOpen(false);
-  };
 
   useEffect(() => {
     if (!isDriveConnected && activeTab === 'drive') {

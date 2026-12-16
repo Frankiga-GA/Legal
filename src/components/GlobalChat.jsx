@@ -76,6 +76,7 @@ import CitationPanel from './CitationPanel';
 import { collectCitations } from '../utils/citationParser';
 import { friendlyError } from '../utils/errors';
 import { safeUUID } from '../utils/uuid';
+import { extractImageFromClipboard } from '../utils/clipboard';
 
 const HISTORY_LIMIT = 100;
 const ACCEPTED_TYPES = '.pdf,.docx,.doc,.txt,.md,.rtf,.jpg,.jpeg,.png,.webp';
@@ -104,7 +105,7 @@ const formatFileSize = (bytes) => {
 };
 
 const GlobalChat = ({ onBack, userId, userEmail }) => {
-  const [activeAssistant, setActiveAssistant] = useState(null);
+  const [activeAssistant, setActiveAssistant] = useState(() => getActiveAssistant());
   const [messages, setMessages] = useState([]);
   const [citationPanelOpen, setCitationPanelOpen] = useState(false);
   const allCitations = collectCitations(messages);
@@ -167,7 +168,11 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     const assistantId = activeAssistant?.id || null;
     const sessList = listGlobalChatSessions(assistantId);
     setSessions(sessList);
-    const initialSession = sessList[0] || null;
+    let savedSessId = null;
+    try {
+      savedSessId = localStorage.getItem(`lusti_active_session_${assistantId || 'general'}`);
+    } catch {}
+    const initialSession = sessList.find((s) => s.id === savedSessId) || sessList[0] || null;
     setCurrentSessionId(initialSession?.id || null);
 
     // Cargar documentos del agente y sincronizar desde Supabase Cloud
@@ -177,8 +182,8 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
       .then((remoteDocs) => {
         if (Array.isArray(remoteDocs)) setKnowledgeDocs(remoteDocs);
       })
-      .catch(() => {});
-    syncSubscriptionFromSupabase().catch(() => {});
+      .catch(() => { });
+    syncSubscriptionFromSupabase().catch(() => { });
   }, [activeAssistant?.id]);
 
   // Carga mensajes cuando cambia la sesión activa o el asistente
@@ -198,10 +203,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
         setMessages(stored);
         setHasInteracted(true);
       } else {
-        const greeting = activeAssistant
-          ? `Hola, soy ${activeAssistant.name}. Pregúntame lo que necesites.`
-          : null;
-        setMessages(greeting ? [{ role: 'ai', content: greeting }] : []);
+        setMessages([]);
         setHasInteracted(false);
       }
     })();
@@ -221,6 +223,9 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
   const handleSelectSession = (sessionId) => {
     if (sessionId === currentSessionId) return;
     setCurrentSessionId(sessionId);
+    try {
+      localStorage.setItem(`lusti_active_session_${activeAssistant?.id || 'general'}`, sessionId);
+    } catch {}
     setInput('');
     setError('');
   };
@@ -230,10 +235,10 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     const newSess = createGlobalChatSession(assistantId, 'Nueva consulta');
     setSessions(listGlobalChatSessions(assistantId));
     setCurrentSessionId(newSess.id);
-    const greeting = activeAssistant
-      ? `Hola, soy ${activeAssistant.name}. Pregúntame lo que necesites.`
-      : null;
-    setMessages(greeting ? [{ role: 'ai', content: greeting }] : []);
+    try {
+      localStorage.setItem(`lusti_active_session_${assistantId || 'general'}`, newSess.id);
+    } catch {}
+    setMessages([]);
     setHasInteracted(false);
     setInput('');
   };
@@ -316,7 +321,15 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
   // ---------------------------------------------------------------------------
   const handleSend = async (event) => {
     event?.preventDefault();
-    const question = input.trim();
+    if (attachedFile?.status === 'uploading') {
+      toast('Espera a que termine de procesarse el archivo adjunto.');
+      return;
+    }
+    const fileContext = attachedFile && attachedFile.status === 'ready'
+      ? { fileName: attachedFile.name, fileText: attachedFile.text, isImage: attachedFile.isImage }
+      : null;
+    const rawQuestion = input.trim();
+    const question = rawQuestion || (fileContext ? (fileContext.isImage ? 'Analiza esta imagen adjunta.' : 'Analiza este documento adjunto.') : '');
     if (!question || isThinking) return;
 
     setHasInteracted(true);
@@ -324,9 +337,9 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     setIsThinking(true);
     setError('');
 
-    const fileContext = attachedFile && attachedFile.status === 'ready'
-      ? { fileName: attachedFile.name, fileText: attachedFile.text }
-      : null;
+    if (attachedFile?.previewUrl) {
+      try { URL.revokeObjectURL(attachedFile.previewUrl); } catch {}
+    }
     if (fileContext) lastFileRef.current = fileContext;
     setAttachedFile(null);
 
@@ -408,11 +421,15 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     fileInputRef.current?.click();
   };
 
-  const handleFileSelected = async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
+  const processAttachmentFile = async (file) => {
     if (!file) return;
-    setAttachedFile({ name: file.name, text: '', status: 'uploading' });
+    if (attachedFile?.previewUrl) {
+      try { URL.revokeObjectURL(attachedFile.previewUrl); } catch {}
+    }
+    const isImage = Boolean(file.type?.startsWith('image/'));
+    const previewUrl = isImage ? URL.createObjectURL(file) : null;
+
+    setAttachedFile({ name: file.name, text: '', status: 'uploading', previewUrl, isImage });
     const toastId = toast.loading(`Procesando "${file.name}"...`);
     try {
       const response = await uploadDocumentToBackend(file);
@@ -421,6 +438,8 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
         name: file.name,
         text,
         status: text ? 'ready' : 'empty',
+        previewUrl,
+        isImage,
       });
       toast.dismiss(toastId);
       if (text) {
@@ -431,21 +450,35 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     } catch (err) {
       toast.dismiss(toastId);
       toast.error('Error al procesar archivo: ' + (err?.message || 'Error'));
-      setAttachedFile({ name: file.name, text: '', status: 'error', error: err?.message });
+      setAttachedFile({ name: file.name, text: '', status: 'error', error: err?.message, previewUrl, isImage });
     }
   };
 
+  const handleFileSelected = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    await processAttachmentFile(file);
+  };
+
+  const handlePaste = (event) => {
+    const imageFile = extractImageFromClipboard(event);
+    if (!imageFile) return;
+    event.preventDefault();
+    processAttachmentFile(imageFile);
+  };
+
   const handleRemoveAttachment = () => {
+    if (attachedFile?.previewUrl) {
+      try { URL.revokeObjectURL(attachedFile.previewUrl); } catch {}
+    }
     setAttachedFile(null);
   };
 
   const handleClear = async () => {
     if (!window.confirm('¿Borrar los mensajes de esta conversación?')) return;
     await clearGlobalChats(activeAssistant?.id || null, currentSessionId);
-    const greeting = activeAssistant
-      ? `Hola, soy ${activeAssistant.name}. Pregúntame lo que necesites.`
-      : null;
-    setMessages(greeting ? [{ role: 'ai', content: greeting }] : []);
+    setMessages([]);
     setHasInteracted(false);
   };
 
@@ -527,7 +560,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     setInput(action.prompt);
   };
 
-  const showEmptyState = !hasInteracted && messages.length <= 1;
+  const showEmptyState = !hasInteracted && messages.length === 0;
   const activeKnowledgeCount = knowledgeDocs.filter((d) => d.active).length;
 
   return (
@@ -550,8 +583,8 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
             type="button"
             onClick={() => setIsSidebarOpen((prev) => !prev)}
             className={`rounded-lg p-2 transition-colors ${isSidebarOpen
-                ? 'bg-brand-gold/15 text-brand-gold'
-                : 'text-brand-accent hover:bg-white/[0.05] hover:text-brand-ivory'
+              ? 'bg-brand-gold/15 text-brand-gold'
+              : 'text-brand-accent hover:bg-white/[0.05] hover:text-brand-ivory'
               }`}
             title={isSidebarOpen ? 'Ocultar historial' : 'Mostrar historial'}
             aria-label={isSidebarOpen ? 'Ocultar historial' : 'Mostrar historial'}
@@ -575,22 +608,20 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
           <button
             type="button"
             onClick={() => setIsKnowledgeOpen((prev) => !prev)}
-            className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all shadow-sm ${
-              isKnowledgeOpen
+            className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all shadow-sm ${isKnowledgeOpen
                 ? 'border-brand-gold bg-brand-gold text-brand-black'
                 : activeKnowledgeCount > 0
                   ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
                   : 'border-white/[0.08] bg-white/[0.02] text-brand-accent hover:border-white/[0.15] hover:text-brand-ivory'
-            }`}
+              }`}
             title="Documentos base de consulta y doctrina del asistente"
           >
             <Brain className="h-4 w-4" />
             <span className="hidden sm:inline">Documentos base</span>
             {knowledgeDocs.length > 0 && (
               <span
-                className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
-                  isKnowledgeOpen ? 'bg-brand-black text-brand-gold' : 'bg-white/[0.1] text-brand-ivory'
-                }`}
+                className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${isKnowledgeOpen ? 'bg-brand-black text-brand-gold' : 'bg-white/[0.1] text-brand-ivory'
+                  }`}
               >
                 {activeKnowledgeCount}
               </span>
@@ -622,7 +653,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
             <button
               type="button"
               onClick={() => setCitationPanelOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-200 transition-colors hover:bg-amber-500/20"
+              className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 transition-colors hover:bg-amber-500/20"
               title="Ver todas las fuentes citadas"
             >
               <Library className="h-3.5 w-3.5" />
@@ -687,6 +718,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
               onAttachClick={handleAttachClick}
               onRemoveAttachment={handleRemoveAttachment}
               onFileSelected={handleFileSelected}
+              onPaste={handlePaste}
               fileInputRef={fileInputRef}
               selectedProvider={selectedProvider}
               onSelectProvider={handleProviderChange}
@@ -723,6 +755,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
                 onAttachClick={handleAttachClick}
                 onRemoveAttachment={handleRemoveAttachment}
                 onFileSelected={handleFileSelected}
+                onPaste={handlePaste}
                 fileInputRef={fileInputRef}
                 selectedProvider={selectedProvider}
                 onSelectProvider={handleProviderChange}
@@ -901,8 +934,8 @@ const ChatHistorySidebar = ({
                     key={sess.id}
                     onClick={() => onSelectSession(sess.id)}
                     className={`group relative flex items-center justify-between rounded-xl px-2.5 py-2 text-xs cursor-pointer transition-all ${isActive
-                        ? 'bg-brand-gold/15 text-brand-ivory font-medium border border-brand-gold/30 shadow-xs'
-                        : 'text-brand-accent hover:bg-white/[0.04] hover:text-brand-ivory border border-transparent'
+                      ? 'bg-brand-gold/15 text-brand-ivory font-medium border border-brand-gold/30 shadow-xs'
+                      : 'text-brand-accent hover:bg-white/[0.04] hover:text-brand-ivory border border-transparent'
                       }`}
                   >
                     <div className="flex items-center gap-2 min-w-0 flex-1 pr-1">
@@ -1034,8 +1067,8 @@ const AgentKnowledgeDrawer = ({
             onDrop={handleDrop}
             onClick={() => fileInputRef.current?.click()}
             className={`cursor-pointer border-2 border-dashed rounded-xl p-4 text-center transition-all ${isDragging
-                ? 'border-emerald-500 bg-emerald-500/10 scale-[1.01]'
-                : 'border-white/[0.1] bg-white/[0.015] hover:border-emerald-500/40 hover:bg-white/[0.03]'
+              ? 'border-emerald-500 bg-emerald-500/10 scale-[1.01]'
+              : 'border-white/[0.1] bg-white/[0.015] hover:border-emerald-500/40 hover:bg-white/[0.03]'
               }`}
           >
             <input
@@ -1089,18 +1122,18 @@ const AgentKnowledgeDrawer = ({
                 <div
                   key={doc.id}
                   className={`flex flex-col gap-2 rounded-xl border p-3 transition-all ${doc.active
-                      ? 'border-emerald-500/30 bg-emerald-500/[0.03]'
-                      : 'border-white/[0.06] bg-white/[0.01] opacity-60'
+                    ? 'border-emerald-500/30 bg-emerald-500/[0.03]'
+                    : 'border-white/[0.06] bg-white/[0.01] opacity-60'
                     }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0 flex-1">
                       <div
                         className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${isPdf
-                            ? 'bg-red-500/10 text-red-400'
-                            : isDocx
-                              ? 'bg-blue-500/10 text-blue-400'
-                              : 'bg-emerald-500/10 text-emerald-400'
+                          ? 'bg-red-500/10 text-red-400'
+                          : isDocx
+                            ? 'bg-blue-500/10 text-blue-400'
+                            : 'bg-emerald-500/10 text-emerald-400'
                           }`}
                       >
                         <FileText className="h-3.5 w-3.5" />
@@ -1308,13 +1341,12 @@ const ModelSelectorMenu = ({ selectedProvider, onSelectProvider, userId, userEma
                     onSelectProvider(m.id);
                     setOpen(false);
                   }}
-                  className={`w-full flex items-center justify-between rounded-xl p-2.5 text-left transition-all ${
-                    isSelected
+                  className={`w-full flex items-center justify-between rounded-xl p-2.5 text-left transition-all ${isSelected
                       ? 'bg-brand-gray/50 border border-brand-gray text-brand-ivory font-medium shadow-sm'
                       : isAllowed
                         ? 'hover:bg-brand-gray/25 text-brand-accent hover:text-brand-ivory border border-transparent'
                         : 'opacity-50 text-brand-accent/50 hover:bg-white/[0.02] border border-transparent'
-                  }`}
+                    }`}
                 >
                   <div className="flex-1 min-w-0 pr-2">
                     <p className={`text-xs flex items-center gap-1.5 ${isSelected ? 'font-semibold text-brand-ivory' : 'font-medium text-brand-ivory/90'}`}>
@@ -1354,6 +1386,7 @@ const EmptyState = ({
   onAttachClick,
   onRemoveAttachment,
   onFileSelected,
+  onPaste,
   fileInputRef,
   selectedProvider,
   onSelectProvider,
@@ -1385,6 +1418,7 @@ const EmptyState = ({
             ref={textareaRef}
             value={input}
             onChange={(event) => setInput(event.target.value)}
+            onPaste={onPaste}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
@@ -1425,7 +1459,7 @@ const EmptyState = ({
               />
               <button
                 type="submit"
-                disabled={!input.trim() || isThinking}
+                disabled={(!input.trim() && attachedFile?.status !== 'ready') || isThinking || attachedFile?.status === 'uploading'}
                 className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-gold text-brand-black transition-colors hover:bg-white disabled:opacity-40"
                 aria-label="Enviar pregunta"
               >
@@ -1476,6 +1510,7 @@ const ChatFooter = ({
   onAttachClick,
   onRemoveAttachment,
   onFileSelected,
+  onPaste,
   fileInputRef,
   selectedProvider,
   onSelectProvider,
@@ -1530,6 +1565,7 @@ const ChatFooter = ({
           <textarea
             value={input}
             onChange={(event) => setInput(event.target.value)}
+            onPaste={onPaste}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
@@ -1572,8 +1608,8 @@ const ChatFooter = ({
                 type="button"
                 onClick={startListening}
                 className={`rounded-lg p-2 transition-colors ${isListening
-                    ? 'bg-red-500/20 text-red-400 animate-pulse'
-                    : 'text-brand-accent hover:bg-white/[0.05] hover:text-brand-ivory'
+                  ? 'bg-red-500/20 text-red-400 animate-pulse'
+                  : 'text-brand-accent hover:bg-white/[0.05] hover:text-brand-ivory'
                   }`}
                 aria-label="Dictar por voz"
                 title="Dictar por voz"
@@ -1591,7 +1627,7 @@ const ChatFooter = ({
               </button>
               <button
                 type="submit"
-                disabled={!input.trim() || isThinking}
+                disabled={(!input.trim() && attachedFile?.status !== 'ready') || isThinking || attachedFile?.status === 'uploading'}
                 className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-gold text-brand-black transition-colors hover:bg-white disabled:opacity-40"
                 aria-label="Enviar pregunta"
               >
@@ -1616,8 +1652,16 @@ const ChatFooter = ({
 const AttachmentChip = ({ attachedFile, onRemove }) => {
   if (!attachedFile) return null;
   return (
-    <div className="mb-2 flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-xs text-brand-ivory">
-      <FileText className="h-3.5 w-3.5 text-brand-gold shrink-0" />
+    <div className="mb-2 flex items-center gap-2.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-xs text-brand-ivory">
+      {attachedFile.previewUrl ? (
+        <img
+          src={attachedFile.previewUrl}
+          alt={attachedFile.name}
+          className="h-9 w-9 rounded-md object-cover border border-white/[0.12] shrink-0"
+        />
+      ) : (
+        <FileText className="h-3.5 w-3.5 text-brand-gold shrink-0" />
+      )}
       <span className="truncate max-w-[200px]">{attachedFile.name}</span>
       {attachedFile.status === 'uploading' && (
         <span className="text-[10px] text-brand-accent animate-pulse">leyendo...</span>
@@ -1697,8 +1741,8 @@ const MessageBubble = ({ role, content, pending, agentSources, assistant, onEdit
 
         <div
           className={`rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${isUser
-              ? 'rounded-br-sm bg-brand-gold/15 text-brand-ivory'
-              : 'rounded-bl-sm border border-white/[0.05] bg-brand-dark text-brand-ivory'
+            ? 'rounded-br-sm border border-white/[0.05] bg-brand-dark text-brand-ivory'
+            : 'rounded-bl-sm border border-white/[0.05] bg-brand-dark text-brand-ivory'
             }`}
         >
           {!isUser && (

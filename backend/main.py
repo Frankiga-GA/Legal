@@ -244,8 +244,9 @@ def _extract_text_from_image(content_bytes: bytes, mime_type: str) -> str:
     
     prompt = (
         "Por favor, transcribe de forma precisa todo el texto visible en este documento o imagen. "
-        "Si es una conversación, mantén el formato de diálogo. Si es un documento formal, "
-        "mantén la estructura de párrafos. Responde SOLAMENTE con el texto extraído, sin comentarios adicionales."
+        "Si es una conversación, tabla o documento formal, mantén su estructura. "
+        "Si no contiene texto legible, describe brevemente el contenido visual relevante. "
+        "Responde SOLAMENTE con el contenido extraído, sin comentarios adicionales."
     )
     
     payload = {
@@ -265,7 +266,12 @@ def _extract_text_from_image(content_bytes: bytes, mime_type: str) -> str:
         "Content-Type": "application/json",
     }
     
-    vision_models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash"]
+    vision_models = [
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-flash-lite-latest",
+        "gemini-flash-latest",
+    ]
     last_err = ""
 
     for model_name in vision_models:
@@ -278,11 +284,12 @@ def _extract_text_from_image(content_bytes: bytes, mime_type: str) -> str:
                 data = response.json()
                 candidates = data.get("candidates") or []
                 if candidates:
-                    parts = candidates[0].get("content", {}).get("parts", [{}])
-                    if parts and "text" in parts[0]:
-                        extracted = parts[0]["text"].strip()
-                        if extracted:
-                            return extracted
+                    parts = candidates[0].get("content", {}).get("parts", [])
+                    extracted = "".join(
+                        p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")
+                    ).strip()
+                    if extracted:
+                        return extracted
             else:
                 last_err = f"Gemini Vision {response.status_code}: {response.text}"
         except Exception as e:

@@ -55,7 +55,6 @@ import {
   saveBaseAgent,
   toggleBaseAgentActive,
   deleteBaseAgent,
-  resetDefaultBaseAgents,
   assignPlanToUser,
   setSimulatorPlanOverride,
   getSimulatorPlanOverride,
@@ -612,15 +611,6 @@ export default function AdminPanel({ userEmail }) {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={resetDefaultBaseAgents}
-                className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-brand-accent hover:text-brand-ivory border border-white/[0.08] rounded-xl hover:bg-white/[0.04] transition-colors"
-                title="Restaurar los 15 agentes iniciales recomendados"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Restaurar agentes base
-              </button>
-              <button
-                type="button"
                 onClick={() => handleOpenAgentModal()}
                 className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold bg-brand-gold text-brand-black rounded-xl hover:bg-brand-gold/90 transition-all shadow-md active:scale-95"
               >
@@ -695,10 +685,7 @@ export default function AdminPanel({ userEmail }) {
                     </p>
                   </div>
 
-                  <div className="mt-5 pt-3 border-t border-white/[0.06] flex items-center justify-between text-xs">
-                    <span className="text-[10px] text-brand-accent/60">
-                      ID: <code className="text-brand-ivory font-mono">{agent.id}</code>
-                    </span>
+                  <div className="mt-5 pt-3 border-t border-white/[0.06] flex items-center justify-end text-xs">
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"

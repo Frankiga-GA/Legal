@@ -15,6 +15,7 @@ import {
   Hash,
   Library,
   Loader2,
+  Lock,
   Mail,
   MessageSquare,
   PenLine,
@@ -32,13 +33,14 @@ import {
 // src/components/CaseWorkspace.jsx
 import toast, { Toaster } from 'react-hot-toast';
 
-import { askGeminiAboutCase, isGeminiConfigured, extractResolutionDetails, abortActiveRequest } from '../services/geminiService';
+import { askGeminiAboutCase, isGeminiConfigured, extractResolutionDetails, abortActiveRequest, SYSTEM_PROMPT_LEGAL_PERU } from '../services/geminiService';
 import { searchLegalContext } from '../services/ragService';
 import { uploadDocumentToBackend, processDocumentFromUrl } from '../services/documentBackendService';
 import { uploadFileToStorage } from '../services/supabaseStorageService';
 import { loadCases, updateCaseAsync, deleteCaseAsync } from '../services/caseStore';
 import { isSupabaseConfigured, supabase } from '../utils/supabase';
 import { safeUUID } from '../utils/uuid';
+import { extractImageFromClipboard } from '../utils/clipboard';
 import { loadCaseChats, saveCaseChat, clearCaseChats, deleteCaseChatMsg, deleteCaseChatMessages } from '../services/chatHistoryStore';
 import AiMessage from './AiMessage';
 import CitationPanel from './CitationPanel';
@@ -51,6 +53,8 @@ import { syncDeadlinesToCalendar } from '../services/googleCalendarService';
 import { getStoredDriveToken, isGoogleDriveConfigured, getOrCreateCaseFolder, uploadFileToDrive } from '../services/googleDriveService';
 import { loadAllPreferencesAsync } from '../services/userPreferencesStore';
 import { listAssistants } from '../services/personalizationStore';
+import { loadBaseAgents, getUserPlan, isAgentAllowed, syncSubscriptionFromSupabase } from '../services/subscriptionStore';
+import { buildKnowledgeContext, fetchKnowledgeFromSupabase } from '../services/agentKnowledgeStore';
 import ShareCaseModal from './ShareCaseModal';
 import CreateCaseModal from './CreateCaseModal';
 
@@ -58,7 +62,30 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
   const [caseData, setCaseData] = useState(null);
   const [firmProfile, setFirmProfile] = useState(null);
   const [assistants, setAssistants] = useState([]);
+  const [baseAgents, setBaseAgents] = useState(() => loadBaseAgents().filter((a) => a.active));
+  const [userPlan, setUserPlan] = useState(() => getUserPlan(session?.user?.id, session?.user?.email));
   const [activeAssistant, setActiveAssistant] = useState(null);
+
+  useEffect(() => {
+    syncSubscriptionFromSupabase().catch(() => { });
+    const handleSubscriptionSync = () => {
+      setBaseAgents(loadBaseAgents().filter((a) => a.active));
+      setUserPlan(getUserPlan(session?.user?.id, session?.user?.email));
+    };
+    window.addEventListener('lusti-base-agents-updated', handleSubscriptionSync);
+    window.addEventListener('lusti-plans-updated', handleSubscriptionSync);
+    window.addEventListener('lusti-user-plan-changed', handleSubscriptionSync);
+    return () => {
+      window.removeEventListener('lusti-base-agents-updated', handleSubscriptionSync);
+      window.removeEventListener('lusti-plans-updated', handleSubscriptionSync);
+      window.removeEventListener('lusti-user-plan-changed', handleSubscriptionSync);
+    };
+  }, [session?.user?.id, session?.user?.email]);
+
+  useEffect(() => {
+    if (!activeAssistant?.id) return;
+    fetchKnowledgeFromSupabase(activeAssistant.id).catch(() => { });
+  }, [activeAssistant?.id]);
 
   useEffect(() => {
     const fetchProfileAndAssistants = async () => {
@@ -68,7 +95,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
       } catch (err) {
         console.warn('Error loading preferences:', err);
       }
-      
+
       try {
         const loadedAssistants = await listAssistants();
         setAssistants(loadedAssistants || []);
@@ -78,7 +105,20 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
     };
     fetchProfileAndAssistants();
   }, [session?.user?.id]);
-  
+
+  const sortedBaseAgents = [...baseAgents].sort((a, b) => {
+    const allowedA = isAgentAllowed(a.id, userPlan) ? 0 : 1;
+    const allowedB = isAgentAllowed(b.id, userPlan) ? 0 : 1;
+    return allowedA - allowedB;
+  });
+
+  const getEffectiveSystemPrompt = () => {
+    if (!activeAssistant) return null;
+    const basePrompt = activeAssistant.systemPrompt || SYSTEM_PROMPT_LEGAL_PERU;
+    const { contextPrompt } = buildKnowledgeContext(activeAssistant.id);
+    return contextPrompt ? `${basePrompt}\n\n${contextPrompt}` : basePrompt;
+  };
+
   // Left panel tabs (excluding AI since it's always on the right)
   const [activeTab, setActiveTab] = useState('summary');
   const [noteText, setNoteText] = useState('');
@@ -89,6 +129,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
 
   // Right panel AI State
   const [aiInput, setAiInput] = useState('');
+  const [attachedChatFile, setAttachedChatFile] = useState(null);
   const [aiError, setAiError] = useState(null);
   const [mobileAiOpen, setMobileAiOpen] = useState(false);
   const [previewDoc, setPreviewDoc] = useState(null);
@@ -163,9 +204,9 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
         .subscribe();
     }
 
-    return () => { 
-      cancelled = true; 
-      abortActiveRequest(); 
+    return () => {
+      cancelled = true;
+      abortActiveRequest();
       if (channel) supabase.removeChannel(channel);
     };
   }, [caseId]);
@@ -192,12 +233,12 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
     try {
       const { cases: allCases } = await loadCases();
       const result = await updateCaseAsync(allCases, caseData.id, changes);
-      
+
       if (result.error) {
         console.error('Error actualizando Supabase:', result.error);
         toast.error('Error al guardar en la nube. Los cambios podrían revertirse.');
       }
-      
+
       setCaseData(result.updatedCase);
       syncCalendar(allCases).catch(e => console.warn('Error sincronizando calendario en background:', e));
     } catch (err) {
@@ -231,7 +272,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
 
     // Notificación de toast (requiere react-hot-toast en el proyecto)
     // Si la dependencia no está instalada, se mostrará un fallback simple.
-     
+
     const showToast = typeof toast !== 'undefined' ? toast : null;
 
     try {
@@ -334,10 +375,10 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
 
     setIsUploading(true);
     setDocumentUploadStatus(`Importando ${driveFiles.length} archivo(s) desde Google Drive...`);
-    
+
     const showToast = typeof toast !== 'undefined' ? toast : null;
     const today = new Date().toISOString().split('T')[0];
-    
+
     const newDocs = [];
     let currentImportantDates = [...importantDates];
     let latestAiChanges = {};
@@ -349,14 +390,14 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
       for (let i = 0; i < driveFiles.length; i++) {
         const f = driveFiles[i];
         setDocumentUploadStatus(`Procesando "${f.name}" (${i + 1}/${driveFiles.length})...`);
-        
+
         let extractedText = '';
         let excerpt = '';
 
         try {
           // 1. Descargar el archivo desde Google Drive
           const fileObj = await downloadDriveFileAsFile(f);
-          
+
           // 2. Extraer texto usando el backend
           const backendResponse = await uploadDocumentToBackend(fileObj);
           extractedText = String(backendResponse?.extracted_text || '').trim();
@@ -367,7 +408,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
             setDocumentUploadStatus(`IA analizando "${f.name}"...`);
             try {
               const aiDetails = await extractResolutionDetails(extractedText);
-              
+
               if (Array.isArray(aiDetails.newDeadlines)) {
                 aiDetails.newDeadlines.forEach((dl, idx) => {
                   currentImportantDates.unshift({
@@ -379,7 +420,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
                   });
                 });
               }
-              
+
               latestAiChanges = {
                 latestProgress: aiDetails.latestProgress,
                 hearingLink: aiDetails.hearingLink || latestAiChanges.hearingLink || caseData.hearingLink || '',
@@ -387,11 +428,11 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
                 isAiUpdated: true,
               };
 
-              newAiMessages.push({ 
-                role: 'ai', 
-                content: `Acabo de leer el documento de Drive "${f.name}".\n\nResumen: ${aiDetails.latestProgress}\n\n¿Deseas que redacte un escrito o respuesta basada en esto?` 
+              newAiMessages.push({
+                role: 'ai',
+                content: `Acabo de leer el documento de Drive "${f.name}".\n\nResumen: ${aiDetails.latestProgress}\n\n¿Deseas que redacte un escrito o respuesta basada en esto?`
               });
-              
+
               if (showToast) showToast.success(`"${f.name}" procesado por IA`);
             } catch (aiError) {
               console.warn('Error en IA para Drive:', aiError);
@@ -515,15 +556,21 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
     setDeadlineForm({ title: '', date: '', priority: 'Media' });
   };
 
-  const submitAiQuestion = async (question) => {
-    if (!question.trim() || isAiThinking) return;
+  const submitAiQuestion = async (rawQuestion, fileContext = null) => {
+    const cleanQuestion = String(rawQuestion || '').trim() || (fileContext ? 'Analiza esta imagen adjunta en el contexto del expediente.' : '');
+    if (!cleanQuestion || isAiThinking) return;
+
+    const displayQuestion = fileContext ? `${cleanQuestion}\n\n📎 ${fileContext.fileName}` : cleanQuestion;
+    const promptForModel = fileContext?.fileText
+      ? `[IMAGEN ADJUNTA: ${fileContext.fileName}]\n--- TEXTO EXTRAÍDO DE LA IMAGEN ---\n${fileContext.fileText}\n--- FIN DE IMAGEN ---\n\nConsulta del usuario:\n${cleanQuestion}`
+      : cleanQuestion;
 
     const pendingId = safeUUID();
     setAiMessages(prev => [...prev,
-      { role: 'user', content: question },
-      { role: 'ai', content: '', pending: true, pendingId },
+    { role: 'user', content: displayQuestion },
+    { role: 'ai', content: '', pending: true, pendingId },
     ]);
-    saveCaseChat(caseData.id, 'user', question).catch((err) =>
+    saveCaseChat(caseData.id, 'user', displayQuestion).catch((err) =>
       console.warn('No se pudo guardar el mensaje en Supabase.', err?.message)
     );
     setIsAiThinking(true);
@@ -531,8 +578,8 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
     try {
       // Pasamos los ultimos mensajes para contexto de conversacion
       const history = aiMessages.slice(-4);
-      const legalContext = await searchLegalContext(question);
-      const enrichedQuestion = legalContext ? `${legalContext}\n\nPregunta del usuario:\n${question}` : question;
+      const legalContext = await searchLegalContext(cleanQuestion);
+      const enrichedQuestion = legalContext ? `${legalContext}\n\n${promptForModel}` : promptForModel;
       const response = await askGeminiAboutCase({
         question: enrichedQuestion,
         caseData,
@@ -540,7 +587,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
         notes,
         importantDates,
         officialReferences,
-        systemPrompt: activeAssistant ? activeAssistant.systemPrompt : null,
+        systemPrompt: getEffectiveSystemPrompt(),
         history,
       });
       setAiMessages(prev => prev.map((m) =>
@@ -592,7 +639,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
     ]);
     setIsAiThinking(true);
 
-    if (msgsToDelete.length) deleteCaseChatMessages(msgsToDelete).catch(() => {});
+    if (msgsToDelete.length) deleteCaseChatMessages(msgsToDelete).catch(() => { });
 
     try {
       const history = aiMessages.slice(0, index).slice(-4);
@@ -605,7 +652,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
         notes,
         importantDates,
         officialReferences,
-        systemPrompt: activeAssistant ? activeAssistant.systemPrompt : null,
+        systemPrompt: getEffectiveSystemPrompt(),
         history,
       });
       setAiMessages((prev) =>
@@ -634,15 +681,65 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
   const handleDeleteAiMessage = (index) => {
     const msg = aiMessages[index];
     setAiMessages((prev) => prev.filter((_, i) => i !== index));
-    if (msg?.id) deleteCaseChatMsg(msg.id).catch(() => {});
+    if (msg?.id) deleteCaseChatMsg(msg.id).catch(() => { });
+  };
+
+  const processCaseAttachment = async (file) => {
+    if (!file) return;
+    if (attachedChatFile?.previewUrl) {
+      try { URL.revokeObjectURL(attachedChatFile.previewUrl); } catch { }
+    }
+    const previewUrl = file.type?.startsWith('image/') ? URL.createObjectURL(file) : null;
+    setAttachedChatFile({ name: file.name, text: '', status: 'uploading', previewUrl });
+    const toastId = toast.loading(`Procesando "${file.name}"...`);
+    try {
+      const response = await uploadDocumentToBackend(file);
+      const text = String(response?.extracted_text || '').trim();
+      setAttachedChatFile({ name: file.name, text, status: text ? 'ready' : 'empty', previewUrl });
+      toast.dismiss(toastId);
+      if (text) {
+        toast.success(`"${file.name}" procesado y listo para consultar.`);
+      } else {
+        toast.error('No se encontró texto en la imagen.');
+      }
+    } catch (err) {
+      toast.dismiss(toastId);
+      toast.error('Error al procesar imagen: ' + (err?.message || 'Error'));
+      setAttachedChatFile({ name: file.name, text: '', status: 'error', previewUrl });
+    }
+  };
+
+  const handleChatPaste = (event) => {
+    const imageFile = extractImageFromClipboard(event);
+    if (!imageFile) return;
+    event.preventDefault();
+    processCaseAttachment(imageFile);
+  };
+
+  const handleRemoveCaseAttachment = () => {
+    if (attachedChatFile?.previewUrl) {
+      try { URL.revokeObjectURL(attachedChatFile.previewUrl); } catch { }
+    }
+    setAttachedChatFile(null);
   };
 
   const handleAskAi = async (e) => {
     e.preventDefault();
-    if (!aiInput.trim()) return;
+    if (attachedChatFile?.status === 'uploading') {
+      toast('Espera a que termine de leerse la imagen.');
+      return;
+    }
+    const fileContext = attachedChatFile?.status === 'ready'
+      ? { fileName: attachedChatFile.name, fileText: attachedChatFile.text }
+      : null;
     const question = aiInput.trim();
+    if (!question && !fileContext) return;
+    if (attachedChatFile?.previewUrl) {
+      try { URL.revokeObjectURL(attachedChatFile.previewUrl); } catch { }
+    }
     setAiInput('');
-    await submitAiQuestion(question);
+    setAttachedChatFile(null);
+    await submitAiQuestion(question, fileContext);
   };
 
   const tabs = [
@@ -667,559 +764,564 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
 
   return (
     <>
-    <div className="relative flex h-full flex-col md:flex-row overflow-hidden bg-brand-black text-brand-ivory">
-      
-      {/* LEFT COLUMN: Case Details */}
-      <div className="flex w-full min-h-0 flex-col border-r border-white/[0.08] bg-brand-dark md:w-3/5 lg:w-[60%]">
-        
-        {/* Header */}
-        <div className="border-b border-white/[0.08] px-6 py-4 shrink-0 flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <button 
-              onClick={onClose}
-              className="flex items-center justify-center rounded-lg border border-white/[0.08] p-2 text-brand-accent hover:bg-brand-black hover:text-brand-ivory transition-colors"
-            >
-              <ArrowLeft className="h-5 w-5" />
-            </button>
-            <div>
-              <div className="flex items-center gap-2 mb-1">
-                <span className="rounded bg-white/[0.04] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-brand-ivory">
-                  {caseData.status}
-                </span>
-                <span className="rounded bg-white/[0.05] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-brand-accent">
-                  {caseData.type}
-                </span>
-              </div>
-              <h2 className="text-xl font-bold tracking-tight text-brand-ivory">{caseData.id}</h2>
-              <p className="text-xs font-medium text-brand-accent">{caseData.clientName}</p>
-            </div>
-          </div>
-          
-          <div className="flex items-center gap-3">
-            <div className="hidden sm:flex gap-3 text-xs text-brand-accent font-medium">
-              <div className="flex flex-col items-center"><span className="text-lg font-bold text-brand-ivory">{documents.length}</span> Docs</div>
-              <div className="flex flex-col items-center"><span className="text-lg font-bold text-brand-ivory">{importantDates.length}</span> Plazos</div>
-            </div>
-            {caseData.isOwner && (
+      <div className="relative flex h-full flex-col md:flex-row overflow-hidden bg-brand-black text-brand-ivory">
+
+        {/* LEFT COLUMN: Case Details */}
+        <div className="flex w-full min-h-0 flex-col border-r border-white/[0.08] bg-brand-dark md:w-3/5 lg:w-[60%]">
+
+          {/* Header */}
+          <div className="border-b border-white/[0.08] px-6 py-4 shrink-0 flex items-center justify-between">
+            <div className="flex items-center gap-4">
               <button
-                onClick={() => setShowShareModal(true)}
-                className="hidden md:flex items-center gap-2 rounded-lg border border-brand-gold/20 bg-brand-gold/[0.08] px-4 py-2 text-xs font-bold text-brand-gold hover:bg-brand-gold/[0.15] transition-colors"
-                title="Compartir Expediente"
+                onClick={onClose}
+                className="flex items-center justify-center rounded-lg border border-white/[0.08] p-2 text-brand-accent hover:bg-brand-black hover:text-brand-ivory transition-colors"
               >
-                <Users className="h-4 w-4" />
-                Compartir
+                <ArrowLeft className="h-5 w-5" />
               </button>
-            )}
-
-
-            <button
-              onClick={() => setShowDocumentWriter(true)}
-              className="rounded-lg border border-white/[0.08] px-3 py-2 text-xs font-bold text-brand-gold hover:border-brand-gold/40 hover:bg-brand-gold/10 transition-colors"
-              title="Redactar escrito"
-            >
-              <PenLine className="h-4 w-4 inline mr-1" />Redactar
-            </button>
-            {caseData.isOwner && (
-              <button
-                onClick={handleDeleteCase}
-                className="rounded-lg border border-white/[0.08] p-2 text-brand-accent hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400 transition-colors"
-                title="Eliminar expediente completo"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Navigation Tabs */}
-        <div className="border-b border-white/[0.08] bg-brand-black px-6 shrink-0 flex gap-1 overflow-x-auto custom-scrollbar">
-          {tabs.map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center gap-2 border-b-2 px-4 py-3 text-xs font-bold uppercase tracking-wider transition-colors shrink-0 ${
-                  isActive
-                    ? 'border-zinc-900 text-brand-ivory bg-brand-dark'
-                    : 'border-transparent text-brand-accent hover:text-brand-ivory hover:bg-white/[0.05]/50'
-                }`}
-              >
-                <tab.icon className="h-4 w-4" />
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Tab Content */}
-        <div className="flex-1 overflow-y-auto min-h-0 p-6 custom-scrollbar bg-brand-dark">
-          {activeTab === 'summary' && (
-            <div className="space-y-6">
-              <section className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <InfoCard icon={User} label="Titular / cliente" value={caseData.clientName} />
-                <InfoCard icon={Calendar} label="Última actualización" value={caseData.lastUpdate} />
-                {caseData.clientEmail && <InfoCard icon={Mail} label="Correo (Alertas Gmail)" value={caseData.clientEmail} />}
-                {caseData.judge && <InfoCard icon={Gavel} label="Juez" value={caseData.judge} />}
-                {caseData.specialist && <InfoCard icon={User} label="Especialista" value={caseData.specialist} />}
-                {caseData.cuaderno && <InfoCard icon={FileText} label="Cuaderno" value={caseData.cuaderno} />}
-                {caseData.escritoNro && <InfoCard icon={Hash} label="Escrito N°" value={caseData.escritoNro} />}
-              </section>
-
-              <div className="flex justify-end mt-2">
-                <button
-                  onClick={() => setShowEditModal(true)}
-                  className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.02] px-4 py-2 text-xs font-semibold text-brand-accent hover:border-brand-gold/30 hover:bg-white/[0.05] hover:text-brand-ivory transition-all"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                  Editar datos del expediente
-                </button>
-              </div>
-
-              <section className="rounded-xl border border-white/[0.08] bg-brand-black p-5">
-                <h4 className="mb-3 flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-brand-accent">
-                  <FileText className="h-4 w-4 text-brand-ivory" />
-                  Avance Actual (Resumen IA)
-                </h4>
-                <p className="text-sm leading-relaxed text-brand-ivory text-justify">
-                  {caseData.latestProgress || caseData.summary || 'Aún no se ha registrado un resumen para este expediente.'}
-                </p>
-                {caseData.hearingLink && (
-                  <div className="mt-4 flex items-center gap-2">
-                    <Globe className="h-4 w-4 text-brand-ivory" />
-                    <a href={caseData.hearingLink} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-brand-ivory hover:underline">
-                      Unirse a la Audiencia Virtual
-                    </a>
-                  </div>
-                )}
-              </section>
-            </div>
-          )}
-
-          {activeTab === 'documents' && (
-            <section className="space-y-5">
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <h4 className="text-lg font-bold text-brand-ivory">Documentos del caso</h4>
-                  <p className="mt-1 text-xs text-brand-accent">Sube aquí las notificaciones o escritos.</p>
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="rounded bg-white/[0.04] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-brand-ivory">
+                    {caseData.status}
+                  </span>
+                  <span className="rounded bg-white/[0.05] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-brand-accent">
+                    {caseData.type}
+                  </span>
                 </div>
-                <label
-                  className={`inline-flex cursor-pointer items-center gap-2 rounded-lg bg-brand-dark px-4 py-2.5 text-xs font-bold text-brand-ivory transition-colors hover:bg-white/[0.04] shadow-sm ${
-                    isUploading ? 'pointer-events-none opacity-60' : ''
-                  }`}
-                >
-                  {isUploading ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Upload className="h-4 w-4" />
-                  )}
-                  {isUploading ? 'Subiendo...' : 'Subir Documento'}
-                  <input
-                    type="file"
-                    accept=".pdf,.doc,.docx,.txt,.csv,.jpg,.jpeg,.png,.webp"
-                    onChange={handleFileUpload}
-                    disabled={isUploading}
-                    className="hidden"
-                  />
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setShowDrivePicker(true)}
-                  className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.02] px-4 py-2.5 text-xs font-bold text-brand-ivory transition-colors hover:bg-white/[0.06]"
-                >
-                  <HardDrive className="h-4 w-4" />
-                  Desde Drive
-                </button>
+                <h2 className="text-xl font-bold tracking-tight text-brand-ivory">{caseData.id}</h2>
+                <p className="text-xs font-medium text-brand-accent">{caseData.clientName}</p>
               </div>
-              {documentUploadStatus && (
-                <p className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-4 py-3 text-xs font-medium text-brand-ivory animate-pulse">
-                  {documentUploadStatus}
-                </p>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <div className="hidden sm:flex gap-3 text-xs text-brand-accent font-medium">
+                <div className="flex flex-col items-center"><span className="text-lg font-bold text-brand-ivory">{documents.length}</span> Docs</div>
+                <div className="flex flex-col items-center"><span className="text-lg font-bold text-brand-ivory">{importantDates.length}</span> Plazos</div>
+              </div>
+              {caseData.isOwner && (
+                <button
+                  onClick={() => setShowShareModal(true)}
+                  className="hidden md:flex items-center gap-2 rounded-lg border border-brand-gold/20 bg-brand-gold/[0.08] px-4 py-2 text-xs font-bold text-brand-gold hover:bg-brand-gold/[0.15] transition-colors"
+                  title="Compartir Expediente"
+                >
+                  <Users className="h-4 w-4" />
+                  Compartir
+                </button>
               )}
 
-              <div className="space-y-3">
-                {documents.length > 0 ? (
-                  documents.map((doc, idx) => (
-                    <div key={doc.id || idx} className="group flex items-center justify-between rounded-lg border border-white/[0.08] bg-brand-dark p-4 shadow-sm hover:border-white/[0.12] hover:shadow">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="rounded-lg bg-white/[0.04] p-2 text-brand-ivory shrink-0">
-                          <FileText className="h-5 w-5" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <button 
-                              onClick={() => setPreviewDoc(doc)}
-                              className="truncate text-sm font-bold text-brand-ivory hover:text-brand-gold transition-colors text-left"
-                            >
-                              {doc.name}
-                            </button>
-                            {doc.source === 'drive' && (
-                              <a href={doc.webViewLink} target="_blank" rel="noopener noreferrer" className="shrink-0 text-brand-gold hover:text-brand-ivory" title="Abrir en Google Drive">
-                                <HardDrive className="h-3.5 w-3.5" />
-                              </a>
-                            )}
-                          </div>
-                          <p className="mt-0.5 text-xs text-brand-accent">{doc.date} • {doc.size}</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        {doc.fileUrl && (
-                          <a
-                            href={doc.fileUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="rounded p-2 text-brand-accent hover:bg-brand-gold/10 hover:text-brand-gold transition-colors"
-                            title="Descargar Original"
-                          >
-                            <ArrowDownToLine className="h-4 w-4" />
-                          </a>
-                        )}
-                        <button
-                          onClick={() => handleDeleteDoc(doc.id)}
-                          className="rounded p-2 text-brand-accent hover:bg-red-50 hover:text-red-500 transition-colors"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                ) : (
-                  <div className="py-12 text-center text-brand-accent"><Upload className="mx-auto mb-3 h-8 w-8" /><p className="text-sm">Sin documentos.</p></div>
-                )}
-              </div>
-            </section>
-          )}
 
-          {activeTab === 'dates' && (
-            <section className="space-y-5">
-              <form onSubmit={handleAddDeadline} className="rounded-xl border border-white/[0.08] bg-brand-black p-5">
-                <h4 className="mb-4 text-sm font-bold text-brand-ivory">Agregar plazo o vencimiento</h4>
-                <div className="grid gap-3">
-                  <input
-                    type="text"
-                    value={deadlineForm.title}
-                    onChange={(e) => setDeadlineForm(prev => ({ ...prev, title: e.target.value }))}
-                    placeholder="Ej. Presentar escrito de subsanación"
-                    className="w-full rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-2.5 text-sm outline-none focus:border-brand-gold/50 focus:ring-2 focus:ring-zinc-100"
-                  />
-                  <div className="grid gap-3 sm:grid-cols-2">
+              <button
+                onClick={() => setShowDocumentWriter(true)}
+                className="rounded-lg border border-white/[0.08] px-3 py-2 text-xs font-bold text-brand-gold hover:border-brand-gold/40 hover:bg-brand-gold/10 transition-colors"
+                title="Redactar escrito"
+              >
+                <PenLine className="h-4 w-4 inline mr-1" />Redactar
+              </button>
+              {caseData.isOwner && (
+                <button
+                  onClick={handleDeleteCase}
+                  className="rounded-lg border border-white/[0.08] p-2 text-brand-accent hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400 transition-colors"
+                  title="Eliminar expediente completo"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Navigation Tabs */}
+          <div className="border-b border-white/[0.08] bg-brand-black px-6 shrink-0 flex gap-1 overflow-x-auto custom-scrollbar">
+            {tabs.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex items-center gap-2 border-b-2 px-4 py-3 text-xs font-bold uppercase tracking-wider transition-colors shrink-0 ${isActive
+                      ? 'border-zinc-900 text-brand-ivory bg-brand-dark'
+                      : 'border-transparent text-brand-accent hover:text-brand-ivory hover:bg-white/[0.05]/50'
+                    }`}
+                >
+                  <tab.icon className="h-4 w-4" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Tab Content */}
+          <div className="flex-1 overflow-y-auto min-h-0 p-6 custom-scrollbar bg-brand-dark">
+            {activeTab === 'summary' && (
+              <div className="space-y-6">
+                <section className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <InfoCard icon={User} label="Titular / cliente" value={caseData.clientName} />
+                  <InfoCard icon={Calendar} label="Última actualización" value={caseData.lastUpdate} />
+                  {caseData.clientEmail && <InfoCard icon={Mail} label="Correo (Alertas Gmail)" value={caseData.clientEmail} />}
+                  {caseData.judge && <InfoCard icon={Gavel} label="Juez" value={caseData.judge} />}
+                  {caseData.specialist && <InfoCard icon={User} label="Especialista" value={caseData.specialist} />}
+                  {caseData.cuaderno && <InfoCard icon={FileText} label="Cuaderno" value={caseData.cuaderno} />}
+                  {caseData.escritoNro && <InfoCard icon={Hash} label="Escrito N°" value={caseData.escritoNro} />}
+                </section>
+
+                <div className="flex justify-end mt-2">
+                  <button
+                    onClick={() => setShowEditModal(true)}
+                    className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.02] px-4 py-2 text-xs font-semibold text-brand-accent hover:border-brand-gold/30 hover:bg-white/[0.05] hover:text-brand-ivory transition-all"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Editar datos del expediente
+                  </button>
+                </div>
+
+                <section className="rounded-xl border border-white/[0.08] bg-brand-black p-5">
+                  <h4 className="mb-3 flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-brand-accent">
+                    <FileText className="h-4 w-4 text-brand-ivory" />
+                    Avance Actual (Resumen IA)
+                  </h4>
+                  <p className="text-sm leading-relaxed text-brand-ivory text-justify">
+                    {caseData.latestProgress || caseData.summary || 'Aún no se ha registrado un resumen para este expediente.'}
+                  </p>
+                  {caseData.hearingLink && (
+                    <div className="mt-4 flex items-center gap-2">
+                      <Globe className="h-4 w-4 text-brand-ivory" />
+                      <a href={caseData.hearingLink} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-brand-ivory hover:underline">
+                        Unirse a la Audiencia Virtual
+                      </a>
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
+
+            {activeTab === 'documents' && (
+              <section className="space-y-5">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <h4 className="text-lg font-bold text-brand-ivory">Documentos del caso</h4>
+                    <p className="mt-1 text-xs text-brand-accent">Sube aquí las notificaciones o escritos.</p>
+                  </div>
+                  <label
+                    className={`inline-flex cursor-pointer items-center gap-2 rounded-lg bg-brand-dark px-4 py-2.5 text-xs font-bold text-brand-ivory transition-colors hover:bg-white/[0.04] shadow-sm ${isUploading ? 'pointer-events-none opacity-60' : ''
+                      }`}
+                  >
+                    {isUploading ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Upload className="h-4 w-4" />
+                    )}
+                    {isUploading ? 'Subiendo...' : 'Subir Documento'}
                     <input
-                      type="date"
-                      value={deadlineForm.date}
-                      onChange={(e) => setDeadlineForm(prev => ({ ...prev, date: e.target.value }))}
+                      type="file"
+                      accept=".pdf,.doc,.docx,.txt,.csv,.jpg,.jpeg,.png,.webp"
+                      onChange={handleFileUpload}
+                      disabled={isUploading}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowDrivePicker(true)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.02] px-4 py-2.5 text-xs font-bold text-brand-ivory transition-colors hover:bg-white/[0.06]"
+                  >
+                    <HardDrive className="h-4 w-4" />
+                    Desde Drive
+                  </button>
+                </div>
+                {documentUploadStatus && (
+                  <p className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-4 py-3 text-xs font-medium text-brand-ivory animate-pulse">
+                    {documentUploadStatus}
+                  </p>
+                )}
+
+                <div className="space-y-3">
+                  {documents.length > 0 ? (
+                    documents.map((doc, idx) => (
+                      <div key={doc.id || idx} className="group flex items-center justify-between rounded-lg border border-white/[0.08] bg-brand-dark p-4 shadow-sm hover:border-white/[0.12] hover:shadow">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="rounded-lg bg-white/[0.04] p-2 text-brand-ivory shrink-0">
+                            <FileText className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={() => setPreviewDoc(doc)}
+                                className="truncate text-sm font-bold text-brand-ivory hover:text-brand-gold transition-colors text-left"
+                              >
+                                {doc.name}
+                              </button>
+                              {doc.source === 'drive' && (
+                                <a href={doc.webViewLink} target="_blank" rel="noopener noreferrer" className="shrink-0 text-brand-gold hover:text-brand-ivory" title="Abrir en Google Drive">
+                                  <HardDrive className="h-3.5 w-3.5" />
+                                </a>
+                              )}
+                            </div>
+                            <p className="mt-0.5 text-xs text-brand-accent">{doc.date} • {doc.size}</p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {doc.fileUrl && (
+                            <a
+                              href={doc.fileUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="rounded p-2 text-brand-accent hover:bg-brand-gold/10 hover:text-brand-gold transition-colors"
+                              title="Descargar Original"
+                            >
+                              <ArrowDownToLine className="h-4 w-4" />
+                            </a>
+                          )}
+                          <button
+                            onClick={() => handleDeleteDoc(doc.id)}
+                            className="rounded p-2 text-brand-accent hover:bg-red-50 hover:text-red-500 transition-colors"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="py-12 text-center text-brand-accent"><Upload className="mx-auto mb-3 h-8 w-8" /><p className="text-sm">Sin documentos.</p></div>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {activeTab === 'dates' && (
+              <section className="space-y-5">
+                <form onSubmit={handleAddDeadline} className="rounded-xl border border-white/[0.08] bg-brand-black p-5">
+                  <h4 className="mb-4 text-sm font-bold text-brand-ivory">Agregar plazo o vencimiento</h4>
+                  <div className="grid gap-3">
+                    <input
+                      type="text"
+                      value={deadlineForm.title}
+                      onChange={(e) => setDeadlineForm(prev => ({ ...prev, title: e.target.value }))}
+                      placeholder="Ej. Presentar escrito de subsanación"
                       className="w-full rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-2.5 text-sm outline-none focus:border-brand-gold/50 focus:ring-2 focus:ring-zinc-100"
                     />
-                    <button type="submit" className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-brand-gold px-4 py-2.5 text-xs font-bold text-brand-black transition-colors hover:bg-white shadow-sm">
-                      <Plus className="h-4 w-4" />
-                      Guardar plazo
-                    </button>
-                  </div>
-                </div>
-              </form>
-
-              <div className="space-y-3">
-                {importantDates.length > 0 ? (
-                  [...importantDates]
-                    .sort((a, b) => {
-                      // Pendientes primero, completados al final
-                      const aDone = a.status === 'Completado' ? 1 : 0;
-                      const bDone = b.status === 'Completado' ? 1 : 0;
-                      if (aDone !== bDone) return aDone - bDone;
-                      return 0;
-                    })
-                    .map((item, idx) => {
-                      const isDone = item.status === 'Completado';
-                      return (
-                        <div
-                          key={item.id || idx}
-                          className={`group flex items-center justify-between rounded-lg border p-4 shadow-sm transition-all ${
-                            isDone
-                              ? 'border-emerald-500/20 bg-emerald-500/[0.04] opacity-60 hover:opacity-80'
-                              : 'border-white/[0.08] bg-brand-dark hover:border-white/[0.12]'
-                          }`}
-                        >
-                          <div className="flex items-start gap-3 min-w-0 flex-1">
-                            <button
-                              onClick={() => handleToggleDateStatus(item)}
-                              className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-all ${
-                                isDone
-                                  ? 'border-emerald-500 bg-emerald-500 text-brand-black'
-                                  : 'border-brand-accent/40 hover:border-emerald-500 hover:bg-emerald-500/10'
-                              }`}
-                              title={isDone ? 'Reabrir plazo' : 'Marcar como completado'}
-                            >
-                              {isDone && <CheckCircle2 className="h-3.5 w-3.5" />}
-                            </button>
-                            <div className="min-w-0 flex-1">
-                              <p className={`text-sm font-bold ${isDone ? 'text-brand-accent line-through' : 'text-brand-ivory'}`}>
-                                {item.title}
-                              </p>
-                              <p className={`mt-1 flex items-center gap-1.5 text-xs font-semibold ${isDone ? 'text-brand-accent line-through' : 'text-brand-ivory'}`}>
-                                <Calendar className="h-3.5 w-3.5" />
-                                {item.date}
-                                {isDone && <span className="ml-1.5 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300 no-underline">✓ COMPLETADO</span>}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                              isDone
-                                ? 'bg-emerald-500/15 text-emerald-300'
-                                : item.priority === 'Alta'
-                                  ? 'bg-red-100 text-red-700'
-                                  : 'bg-white/[0.05] text-brand-ivory'
-                            }`}>
-                              {isDone ? 'Hecho' : item.priority}
-                            </span>
-                            <button
-                              onClick={() => setSelectedDeadlineToNotify({
-                                ...item,
-                                caseId: caseData.id,
-                                clientName: caseData.clientName,
-                                clientEmail: caseData.clientEmail,
-                              })}
-                              className="rounded p-2 text-brand-accent transition-colors hover:bg-amber-500/10 hover:text-amber-300"
-                              title="Enviar notificación oficial por Gmail al cliente"
-                            >
-                              <Mail className="h-4 w-4" />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteDate(item.id)}
-                              className="rounded p-2 text-brand-accent opacity-0 transition-all hover:bg-red-500/10 hover:text-red-400 group-hover:opacity-100"
-                              title="Eliminar plazo"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })
-                ) : (
-                  <div className="py-12 text-center text-brand-accent"><Calendar className="mx-auto mb-3 h-8 w-8" /><p className="text-sm">Sin vencimientos.</p></div>
-                )}
-              </div>
-            </section>
-          )}
-
-          {activeTab === 'notes' && (
-            <section className="space-y-5">
-              <form onSubmit={handleAddNote} className="rounded-xl border border-white/[0.08] bg-brand-black p-5">
-                <textarea
-                  value={noteText}
-                  onChange={(e) => setNoteText(e.target.value)}
-                  placeholder="Anota acuerdos, llamadas o recordatorios del caso..."
-                  className="h-24 w-full resize-none rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-3 text-sm outline-none focus:border-brand-gold/50 focus:ring-2 focus:ring-zinc-100"
-                />
-                <button type="submit" className="mt-3 inline-flex items-center justify-center gap-2 rounded-lg bg-brand-gold px-4 py-2.5 text-xs font-bold text-brand-black transition-colors hover:bg-white shadow-sm">
-                  <Plus className="h-4 w-4" />
-                  Agregar Nota
-                </button>
-              </form>
-              <div className="space-y-3">
-                {notes.map((note, idx) => (
-                  <div key={note.id || idx} className="group relative rounded-lg border border-white/[0.08] bg-brand-dark p-4 pr-12 shadow-sm hover:border-white/[0.12]">
-                    <p className="text-sm text-brand-ivory">{note.text}</p>
-                    <p className="mt-2 text-[10px] font-bold text-brand-accent">{note.date} • {note.author}</p>
-                    <button
-                      onClick={() => handleDeleteNote(note.id)}
-                      className="absolute right-3 top-3 rounded p-1.5 text-brand-accent opacity-0 transition-all hover:bg-red-500/10 hover:text-red-400 group-hover:opacity-100"
-                      title="Eliminar nota"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-          
-          {activeTab === 'official' && (
-            <div className="py-12 text-center text-brand-accent"><Gavel className="mx-auto mb-3 h-8 w-8" /><p className="text-sm">Sin normas vinculadas.</p></div>
-          )}
-
-          {activeTab === 'hearing' && (
-            <section className="space-y-5">
-              <div>
-                <h4 className="text-lg font-bold text-brand-ivory">Audiencia virtual</h4>
-                <p className="mt-1 text-xs text-brand-accent">El link se completa automáticamente al subir resoluciones. También podés pegarlo a mano.</p>
-              </div>
-
-              {caseData.hearingLink && !editingHearing ? (
-                <div className="rounded-xl border border-brand-gold/20 bg-brand-gold/[0.04] p-6 space-y-4">
-                  <div className="flex items-start gap-3">
-                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-brand-gold/15">
-                      <Video className="h-6 w-6 text-brand-gold" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-brand-ivory">Listo para conectarte</p>
-                      <p className="mt-1 break-all text-xs text-brand-accent">{caseData.hearingLink}</p>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <a
-                      href={caseData.hearingLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 rounded-lg bg-brand-gold px-5 py-2.5 text-xs font-bold text-brand-black transition-colors hover:bg-white shadow-sm"
-                    >
-                      <Globe className="h-4 w-4" />
-                      Ingresar a la audiencia
-                    </a>
-                    <button
-                      onClick={handleStartEditHearing}
-                      className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-2.5 text-xs font-bold text-brand-accent transition-colors hover:bg-white/[0.04]"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                      Cambiar link
-                    </button>
-                    <button
-                      onClick={() => handleUpdate({ hearingLink: '' })}
-                      className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-2.5 text-xs font-bold text-brand-accent transition-colors hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Quitar
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <form onSubmit={handleSaveHearing} className="rounded-xl border border-white/[0.08] bg-brand-black p-5 space-y-3">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-brand-accent/70">Link de la audiencia</p>
-                  <input
-                    type="url"
-                    value={hearingInput}
-                    onChange={(e) => setHearingInput(e.target.value)}
-                    placeholder="https://meet.google.com/xxx-yyyy-zzz o https://zoom.us/j/123456789"
-                    className="w-full rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-3 text-sm outline-none focus:border-brand-gold/50 focus:ring-2 focus:ring-zinc-100"
-                    autoFocus
-                  />
-                  <div className="flex gap-2">
-                    <button type="submit" disabled={!hearingInput.trim()} className="inline-flex items-center gap-2 rounded-lg bg-brand-gold px-5 py-2.5 text-xs font-bold text-brand-black transition-colors hover:bg-white shadow-sm disabled:opacity-40 disabled:cursor-not-allowed">
-                      <Plus className="h-4 w-4" />
-                      Guardar link
-                    </button>
-                    {editingHearing && caseData.hearingLink && (
-                      <button
-                        type="button"
-                        onClick={() => setEditingHearing(false)}
-                        className="rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-2.5 text-xs font-bold text-brand-accent hover:bg-white/[0.04]"
-                      >
-                        Cancelar
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <input
+                        type="date"
+                        value={deadlineForm.date}
+                        onChange={(e) => setDeadlineForm(prev => ({ ...prev, date: e.target.value }))}
+                        className="w-full rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-2.5 text-sm outline-none focus:border-brand-gold/50 focus:ring-2 focus:ring-zinc-100"
+                      />
+                      <button type="submit" className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-brand-gold px-4 py-2.5 text-xs font-bold text-brand-black transition-colors hover:bg-white shadow-sm">
+                        <Plus className="h-4 w-4" />
+                        Guardar plazo
                       </button>
-                    )}
+                    </div>
                   </div>
                 </form>
+
+                <div className="space-y-3">
+                  {importantDates.length > 0 ? (
+                    [...importantDates]
+                      .sort((a, b) => {
+                        // Pendientes primero, completados al final
+                        const aDone = a.status === 'Completado' ? 1 : 0;
+                        const bDone = b.status === 'Completado' ? 1 : 0;
+                        if (aDone !== bDone) return aDone - bDone;
+                        return 0;
+                      })
+                      .map((item, idx) => {
+                        const isDone = item.status === 'Completado';
+                        return (
+                          <div
+                            key={item.id || idx}
+                            className={`group flex items-center justify-between rounded-lg border p-4 shadow-sm transition-all ${isDone
+                                ? 'border-emerald-500/20 bg-emerald-500/[0.04] opacity-60 hover:opacity-80'
+                                : 'border-white/[0.08] bg-brand-dark hover:border-white/[0.12]'
+                              }`}
+                          >
+                            <div className="flex items-start gap-3 min-w-0 flex-1">
+                              <button
+                                onClick={() => handleToggleDateStatus(item)}
+                                className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-all ${isDone
+                                    ? 'border-emerald-500 bg-emerald-500 text-brand-black'
+                                    : 'border-brand-accent/40 hover:border-emerald-500 hover:bg-emerald-500/10'
+                                  }`}
+                                title={isDone ? 'Reabrir plazo' : 'Marcar como completado'}
+                              >
+                                {isDone && <CheckCircle2 className="h-3.5 w-3.5" />}
+                              </button>
+                              <div className="min-w-0 flex-1">
+                                <p className={`text-sm font-bold ${isDone ? 'text-brand-accent line-through' : 'text-brand-ivory'}`}>
+                                  {item.title}
+                                </p>
+                                <p className={`mt-1 flex items-center gap-1.5 text-xs font-semibold ${isDone ? 'text-brand-accent line-through' : 'text-brand-ivory'}`}>
+                                  <Calendar className="h-3.5 w-3.5" />
+                                  {item.date}
+                                  {isDone && <span className="ml-1.5 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300 no-underline">✓ COMPLETADO</span>}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${isDone
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : item.priority === 'Alta'
+                                    ? 'bg-red-100 text-red-700'
+                                    : 'bg-white/[0.05] text-brand-ivory'
+                                }`}>
+                                {isDone ? 'Hecho' : item.priority}
+                              </span>
+                              <button
+                                onClick={() => setSelectedDeadlineToNotify({
+                                  ...item,
+                                  caseId: caseData.id,
+                                  clientName: caseData.clientName,
+                                  clientEmail: caseData.clientEmail,
+                                })}
+                                className="rounded p-2 text-brand-accent transition-colors hover:bg-amber-500/10 hover:text-amber-300"
+                                title="Enviar notificación oficial por Gmail al cliente"
+                              >
+                                <Mail className="h-4 w-4" />
+                              </button>
+                              <button
+                                onClick={() => handleDeleteDate(item.id)}
+                                className="rounded p-2 text-brand-accent opacity-0 transition-all hover:bg-red-500/10 hover:text-red-400 group-hover:opacity-100"
+                                title="Eliminar plazo"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                  ) : (
+                    <div className="py-12 text-center text-brand-accent"><Calendar className="mx-auto mb-3 h-8 w-8" /><p className="text-sm">Sin vencimientos.</p></div>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {activeTab === 'notes' && (
+              <section className="space-y-5">
+                <form onSubmit={handleAddNote} className="rounded-xl border border-white/[0.08] bg-brand-black p-5">
+                  <textarea
+                    value={noteText}
+                    onChange={(e) => setNoteText(e.target.value)}
+                    placeholder="Anota acuerdos, llamadas o recordatorios del caso..."
+                    className="h-24 w-full resize-none rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-3 text-sm outline-none focus:border-brand-gold/50 focus:ring-2 focus:ring-zinc-100"
+                  />
+                  <button type="submit" className="mt-3 inline-flex items-center justify-center gap-2 rounded-lg bg-brand-gold px-4 py-2.5 text-xs font-bold text-brand-black transition-colors hover:bg-white shadow-sm">
+                    <Plus className="h-4 w-4" />
+                    Agregar Nota
+                  </button>
+                </form>
+                <div className="space-y-3">
+                  {notes.map((note, idx) => (
+                    <div key={note.id || idx} className="group relative rounded-lg border border-white/[0.08] bg-brand-dark p-4 pr-12 shadow-sm hover:border-white/[0.12]">
+                      <p className="text-sm text-brand-ivory">{note.text}</p>
+                      <p className="mt-2 text-[10px] font-bold text-brand-accent">{note.date} • {note.author}</p>
+                      <button
+                        onClick={() => handleDeleteNote(note.id)}
+                        className="absolute right-3 top-3 rounded p-1.5 text-brand-accent opacity-0 transition-all hover:bg-red-500/10 hover:text-red-400 group-hover:opacity-100"
+                        title="Eliminar nota"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {activeTab === 'official' && (
+              <div className="py-12 text-center text-brand-accent"><Gavel className="mx-auto mb-3 h-8 w-8" /><p className="text-sm">Sin normas vinculadas.</p></div>
+            )}
+
+            {activeTab === 'hearing' && (
+              <section className="space-y-5">
+                <div>
+                  <h4 className="text-lg font-bold text-brand-ivory">Audiencia virtual</h4>
+                  <p className="mt-1 text-xs text-brand-accent">El link se completa automáticamente al subir resoluciones. También podés pegarlo a mano.</p>
+                </div>
+
+                {caseData.hearingLink && !editingHearing ? (
+                  <div className="rounded-xl border border-brand-gold/20 bg-brand-gold/[0.04] p-6 space-y-4">
+                    <div className="flex items-start gap-3">
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-brand-gold/15">
+                        <Video className="h-6 w-6 text-brand-gold" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-brand-ivory">Listo para conectarte</p>
+                        <p className="mt-1 break-all text-xs text-brand-accent">{caseData.hearingLink}</p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <a
+                        href={caseData.hearingLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 rounded-lg bg-brand-gold px-5 py-2.5 text-xs font-bold text-brand-black transition-colors hover:bg-white shadow-sm"
+                      >
+                        <Globe className="h-4 w-4" />
+                        Ingresar a la audiencia
+                      </a>
+                      <button
+                        onClick={handleStartEditHearing}
+                        className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-2.5 text-xs font-bold text-brand-accent transition-colors hover:bg-white/[0.04]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Cambiar link
+                      </button>
+                      <button
+                        onClick={() => handleUpdate({ hearingLink: '' })}
+                        className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-2.5 text-xs font-bold text-brand-accent transition-colors hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Quitar
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <form onSubmit={handleSaveHearing} className="rounded-xl border border-white/[0.08] bg-brand-black p-5 space-y-3">
+                    <p className="text-[10px] font-bold uppercase tracking-widest text-brand-accent/70">Link de la audiencia</p>
+                    <input
+                      type="url"
+                      value={hearingInput}
+                      onChange={(e) => setHearingInput(e.target.value)}
+                      placeholder="https://meet.google.com/xxx-yyyy-zzz o https://zoom.us/j/123456789"
+                      className="w-full rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-3 text-sm outline-none focus:border-brand-gold/50 focus:ring-2 focus:ring-zinc-100"
+                      autoFocus
+                    />
+                    <div className="flex gap-2">
+                      <button type="submit" disabled={!hearingInput.trim()} className="inline-flex items-center gap-2 rounded-lg bg-brand-gold px-5 py-2.5 text-xs font-bold text-brand-black transition-colors hover:bg-white shadow-sm disabled:opacity-40 disabled:cursor-not-allowed">
+                        <Plus className="h-4 w-4" />
+                        Guardar link
+                      </button>
+                      {editingHearing && caseData.hearingLink && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingHearing(false)}
+                          className="rounded-lg border border-white/[0.08] bg-brand-dark px-4 py-2.5 text-xs font-bold text-brand-accent hover:bg-white/[0.04]"
+                        >
+                          Cancelar
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                )}
+
+                <div className="rounded-lg border border-dashed border-white/[0.06] bg-white/[0.01] p-4 text-[11px] text-brand-accent/70">
+                  <p className="flex items-center gap-1.5 font-semibold text-brand-gold">
+                    <Info className="h-3.5 w-3.5 text-brand-gold" />
+                    <span>Tip</span>
+                  </p>
+                  <p className="mt-1 leading-relaxed">Acepta links de Google Meet, Zoom, Microsoft Teams, Whereby o cualquier sala virtual. Si subes una resolución que mencione la audiencia, la IA detecta el link automáticamente.</p>
+                </div>
+              </section>
+            )}
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN: AI Chat Contextual */}
+        <div className={`absolute inset-0 z-50 h-full w-full flex-col bg-brand-black md:static md:w-2/5 lg:w-[40%] md:flex ${mobileAiOpen ? 'flex' : 'hidden'}`}>
+          <div className="flex items-center gap-3 border-b border-white/[0.08] bg-brand-dark px-6 py-4 shadow-sm shrink-0">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white/[0.04] text-brand-ivory border border-white/[0.08]">
+              {activeAssistant?.avatarUrl ? (
+                <img src={activeAssistant.avatarUrl} alt={activeAssistant.name} className="h-full w-full object-cover object-top" />
+              ) : (
+                <Bot className="h-5 w-5" />
               )}
-
-              <div className="rounded-lg border border-dashed border-white/[0.06] bg-white/[0.01] p-4 text-[11px] text-brand-accent/70">
-                <p className="flex items-center gap-1.5 font-semibold text-brand-gold">
-                  <Info className="h-3.5 w-3.5 text-brand-gold" />
-                  <span>Tip</span>
-                </p>
-                <p className="mt-1 leading-relaxed">Acepta links de Google Meet, Zoom, Microsoft Teams, Whereby o cualquier sala virtual. Si subes una resolución que mencione la audiencia, la IA detecta el link automáticamente.</p>
-              </div>
-            </section>
-          )}
-        </div>
-      </div>
-
-      {/* RIGHT COLUMN: AI Chat Contextual */}
-      <div className={`absolute inset-0 z-50 h-full w-full flex-col bg-brand-black md:static md:w-2/5 lg:w-[40%] md:flex ${mobileAiOpen ? 'flex' : 'hidden'}`}>
-        <div className="flex items-center gap-3 border-b border-white/[0.08] bg-brand-dark px-6 py-4 shadow-sm shrink-0">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.04] text-brand-ivory">
-            <Bot className="h-5 w-5" />
-          </div>
-          <div className="flex-1">
-            <h3 className="text-sm font-bold text-brand-ivory">Consultar Expediente</h3>
-            <p className="text-[10px] uppercase tracking-wider text-brand-accent font-semibold">Contexto: {caseData.id}</p>
-          </div>
-          <button onClick={() => setMobileAiOpen(false)} className="md:hidden flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] text-brand-accent hover:bg-white/[0.04]">
-            <X className="h-4 w-4" />
-          </button>
-          {caseCitations.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setCitationPanelOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200 transition-colors hover:bg-amber-500/20"
-              title="Ver todas las fuentes citadas en esta conversacion"
-            >
-              <Library className="h-3.5 w-3.5" />
-              Fuentes ({caseCitations.length})
-            </button>
-          )}
-          <button
-            onClick={handleClearChat}
-            title="Borrar historial de conversación"
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] text-brand-accent/60 transition-colors hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-4 custom-scrollbar space-y-4">
-          {aiMessages.map((msg, idx) => (
-            <CaseMessageBubble
-              key={msg.id || idx}
-              msg={msg}
-              onEdit={(newText) => handleEditAiMessage(idx, newText)}
-              onDelete={() => handleDeleteAiMessage(idx)}
-            />
-          ))}
-          <div ref={messagesEndRef} />
-        </div>
-
-        <div className="border-t border-white/[0.08] bg-brand-dark p-4 shrink-0">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-2">
-              {['Redactar escrito', 'Resumir caso', '¿Qué plazos hay?'].map(prompt => (
-                <button 
-                  key={prompt}
-                  onClick={() => submitAiQuestion(prompt)}
-                  disabled={isAiThinking}
-                  className="rounded-full border border-white/[0.08] bg-brand-black px-3 py-1.5 text-[10px] font-bold text-brand-accent hover:bg-white/[0.05] transition-colors"
-                >
-                  {prompt}
-                </button>
-              ))}
             </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-bold text-brand-ivory truncate">Consultar Expediente</h3>
+                {activeAssistant && (
+                  <span className="inline-flex items-center rounded-md border border-brand-gold/40 bg-brand-gold/15 px-2 py-0.5 text-[10px] font-bold text-brand-gold shrink-0">
+                    {activeAssistant.name}
+                  </span>
+                )}
+              </div>
+              <p className="text-[10px] uppercase tracking-wider text-brand-accent font-semibold truncate">
+                Contexto: {caseData.id}{activeAssistant ? ` · Agente: ${activeAssistant.name}` : ' · Asistente General'}
+              </p>
+            </div>
+            <button onClick={() => setMobileAiOpen(false)} className="md:hidden flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] text-brand-accent hover:bg-white/[0.04]">
+              <X className="h-4 w-4" />
+            </button>
+            {caseCitations.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setCitationPanelOpen(true)}
+                className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200 transition-colors hover:bg-amber-500/20"
+                title="Ver todas las fuentes citadas en esta conversacion"
+              >
+                <Library className="h-3.5 w-3.5" />
+                Fuentes ({caseCitations.length})
+              </button>
+            )}
+            <button
+              onClick={handleClearChat}
+              title="Borrar historial de conversación"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] text-brand-accent/60 transition-colors hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          </div>
 
-            {assistants.length > 0 && (
-              <div className="relative" ref={assistantMenuRef}>
+          <div className="flex-1 overflow-y-auto p-4 custom-scrollbar space-y-4">
+            {aiMessages.map((msg, idx) => (
+              <CaseMessageBubble
+                key={msg.id || idx}
+                msg={msg}
+                onEdit={(newText) => handleEditAiMessage(idx, newText)}
+                onDelete={() => handleDeleteAiMessage(idx)}
+              />
+            ))}
+            <div ref={messagesEndRef} />
+          </div>
+
+          <div className="border-t border-white/[0.08] bg-brand-dark p-4 shrink-0">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-2">
+                {['Redactar escrito', 'Resumir caso', '¿Qué plazos hay?'].map(prompt => (
+                  <button
+                    key={prompt}
+                    onClick={() => submitAiQuestion(prompt)}
+                    disabled={isAiThinking}
+                    className="rounded-full border border-white/[0.08] bg-brand-black px-3 py-1.5 text-[10px] font-bold text-brand-accent hover:bg-white/[0.05] transition-colors"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative shrink-0" ref={assistantMenuRef}>
                 <button
                   type="button"
                   onClick={() => setShowAssistantMenu(!showAssistantMenu)}
-                  className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px] font-bold transition-all duration-200 ${
-                    activeAssistant
+                  className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px] font-bold transition-all duration-200 ${activeAssistant
                       ? 'border-brand-gold/40 bg-brand-gold/10 text-brand-gold shadow-sm shadow-brand-gold/5'
                       : 'border-white/[0.08] bg-brand-black text-brand-accent hover:border-white/[0.15] hover:bg-white/[0.04]'
-                  }`}
+                    }`}
+                  title="Elegir con qué agente trabajar en este expediente"
                 >
                   {activeAssistant?.avatarUrl ? (
-                    <img src={activeAssistant.avatarUrl} alt="" className="h-3.5 w-3.5 rounded-full object-cover" />
+                    <img src={activeAssistant.avatarUrl} alt="" className="h-3.5 w-3.5 rounded-full object-cover object-top shrink-0" />
                   ) : (
-                    <Bot className="h-3.5 w-3.5" />
+                    <Bot className="h-3.5 w-3.5 shrink-0" />
                   )}
-                  <span className="max-w-[100px] truncate">{activeAssistant ? activeAssistant.name : 'General'}</span>
-                  <ChevronDown className={`h-3 w-3 transition-transform duration-200 ${showAssistantMenu ? 'rotate-180' : ''}`} />
+                  <span className="max-w-[110px] truncate">{activeAssistant ? activeAssistant.name : 'Elegir agente'}</span>
+                  <ChevronDown className={`h-3 w-3 transition-transform duration-200 shrink-0 ${showAssistantMenu ? 'rotate-180' : ''}`} />
                 </button>
 
                 {showAssistantMenu && (
                   <>
                     <div className="fixed inset-0 z-40" onClick={() => setShowAssistantMenu(false)} />
-                    <div className="absolute bottom-full right-0 z-50 mb-2 w-56 overflow-hidden rounded-xl border border-white/[0.08] bg-brand-dark shadow-2xl shadow-black/40 backdrop-blur-xl">
+                    <div className="absolute bottom-full right-0 z-50 mb-2 w-64 overflow-hidden rounded-xl border border-white/[0.08] bg-brand-dark shadow-2xl shadow-black/40 backdrop-blur-xl">
                       <div className="px-3 py-2 border-b border-white/[0.06]">
-                        <p className="text-[9px] font-bold uppercase tracking-widest text-brand-accent/60">Cambiar asistente</p>
+                        <p className="text-[9px] font-bold uppercase tracking-widest text-brand-accent/60">Elegir agente</p>
                       </div>
-                      <div className="max-h-48 overflow-y-auto custom-scrollbar py-1">
+                      <div className="max-h-72 overflow-y-auto custom-scrollbar py-1">
                         <button
                           type="button"
                           onClick={() => { setActiveAssistant(null); setShowAssistantMenu(false); }}
-                          className={`flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-xs transition-colors ${
-                            !activeAssistant ? 'bg-brand-gold/10 text-brand-gold' : 'text-brand-ivory hover:bg-white/[0.04]'
-                          }`}
+                          className={`flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-xs transition-colors ${!activeAssistant ? 'bg-brand-gold/10 text-brand-gold' : 'text-brand-ivory hover:bg-white/[0.04]'
+                            }`}
                         >
-                          <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                            !activeAssistant ? 'bg-brand-gold/20' : 'bg-white/[0.05]'
-                          }`}>
+                          <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${!activeAssistant ? 'bg-brand-gold/20' : 'bg-white/[0.05]'
+                            }`}>
                             <Bot className="h-3.5 w-3.5" />
                           </div>
                           <div className="min-w-0 flex-1">
@@ -1228,155 +1330,247 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
                           </div>
                           {!activeAssistant && <Check className="h-3.5 w-3.5 text-brand-gold shrink-0" />}
                         </button>
-                        {assistants.map((a) => (
-                          <button
-                            key={a.id}
-                            type="button"
-                            onClick={() => { setActiveAssistant(a); setShowAssistantMenu(false); }}
-                            className={`flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-xs transition-colors ${
-                              activeAssistant?.id === a.id ? 'bg-brand-gold/10 text-brand-gold' : 'text-brand-ivory hover:bg-white/[0.04]'
-                            }`}
-                          >
-                            <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                              activeAssistant?.id === a.id ? 'bg-brand-gold/20' : 'bg-white/[0.05]'
-                            }`}>
-                              {a.avatarUrl ? (
-                                <img src={a.avatarUrl} alt="" className="h-full w-full object-cover rounded-lg" />
-                              ) : (
-                                <Bot className="h-3.5 w-3.5" />
-                              )}
+
+                        {sortedBaseAgents.length > 0 && (
+                          <>
+                            <div className="px-3 pt-2 pb-1">
+                              <p className="text-[9px] font-bold uppercase tracking-widest text-brand-accent/50">Agentes Base</p>
                             </div>
-                            <div className="min-w-0 flex-1">
-                              <p className="font-semibold truncate">{a.name}</p>
-                              {a.specialty && <p className="text-[9px] text-brand-accent/60">{a.specialty}</p>}
+                            {sortedBaseAgents.map((agent) => {
+                              const allowed = isAgentAllowed(agent.id, userPlan);
+                              const isSelected = activeAssistant?.id === agent.id;
+                              return (
+                                <button
+                                  key={agent.id}
+                                  type="button"
+                                  onClick={() => {
+                                    if (!allowed) {
+                                      toast.error(`"${agent.name}" requiere un plan superior.`);
+                                      return;
+                                    }
+                                    setActiveAssistant(agent);
+                                    setShowAssistantMenu(false);
+                                  }}
+                                  className={`flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs transition-colors ${!allowed
+                                      ? 'opacity-55 text-brand-accent hover:bg-white/[0.02]'
+                                      : isSelected
+                                        ? 'bg-brand-gold/10 text-brand-gold'
+                                        : 'text-brand-ivory hover:bg-white/[0.04]'
+                                    }`}
+                                >
+                                  <div className={`flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg ${isSelected ? 'bg-brand-gold/20' : 'bg-white/[0.05]'
+                                    }`}>
+                                    {agent.avatarUrl ? (
+                                      <img src={agent.avatarUrl} alt="" className="h-full w-full object-cover object-top" />
+                                    ) : (
+                                      <Bot className="h-3.5 w-3.5" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="font-semibold truncate">{agent.name}</p>
+                                    {(agent.badge || agent.specialty) && (
+                                      <p className="text-[9px] text-brand-accent/70 truncate">{agent.badge || agent.specialty}</p>
+                                    )}
+                                  </div>
+                                  {!allowed ? (
+                                    <Lock className="h-3.5 w-3.5 text-brand-accent/60 shrink-0" />
+                                  ) : isSelected ? (
+                                    <Check className="h-3.5 w-3.5 text-brand-gold shrink-0" />
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                          </>
+                        )}
+
+                        {assistants.length > 0 && (
+                          <>
+                            <div className="px-3 pt-2 pb-1">
+                              <p className="text-[9px] font-bold uppercase tracking-widest text-brand-accent/50">Mis Asistentes</p>
                             </div>
-                            {activeAssistant?.id === a.id && <Check className="h-3.5 w-3.5 text-brand-gold shrink-0" />}
-                          </button>
-                        ))}
+                            {assistants.map((a) => (
+                              <button
+                                key={a.id}
+                                type="button"
+                                onClick={() => { setActiveAssistant(a); setShowAssistantMenu(false); }}
+                                className={`flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs transition-colors ${activeAssistant?.id === a.id ? 'bg-brand-gold/10 text-brand-gold' : 'text-brand-ivory hover:bg-white/[0.04]'
+                                  }`}
+                              >
+                                <div className={`flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg ${activeAssistant?.id === a.id ? 'bg-brand-gold/20' : 'bg-white/[0.05]'
+                                  }`}>
+                                  {a.avatarUrl ? (
+                                    <img src={a.avatarUrl} alt="" className="h-full w-full object-cover object-top" />
+                                  ) : (
+                                    <Bot className="h-3.5 w-3.5" />
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="font-semibold truncate">{a.name}</p>
+                                  {a.specialty && <p className="text-[9px] text-brand-accent/70 truncate">{a.specialty}</p>}
+                                </div>
+                                {activeAssistant?.id === a.id && <Check className="h-3.5 w-3.5 text-brand-gold shrink-0" />}
+                              </button>
+                            ))}
+                          </>
+                        )}
                       </div>
                     </div>
                   </>
                 )}
               </div>
+            </div>
+            {attachedChatFile && (
+              <div className="mb-2 flex items-center gap-2.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-xs text-brand-ivory">
+                {attachedChatFile.previewUrl ? (
+                  <img
+                    src={attachedChatFile.previewUrl}
+                    alt={attachedChatFile.name}
+                    className="h-9 w-9 rounded-md object-cover border border-white/[0.12] shrink-0"
+                  />
+                ) : (
+                  <FileText className="h-3.5 w-3.5 text-brand-gold shrink-0" />
+                )}
+                <span className="truncate max-w-[200px]">{attachedChatFile.name}</span>
+                {attachedChatFile.status === 'uploading' && (
+                  <span className="text-[10px] text-brand-accent animate-pulse">leyendo...</span>
+                )}
+                {attachedChatFile.status === 'ready' && (
+                  <span className="text-[10px] text-emerald-400">listo</span>
+                )}
+                {attachedChatFile.status === 'empty' && (
+                  <span className="text-[10px] text-amber-400">sin texto extraíble</span>
+                )}
+                {attachedChatFile.status === 'error' && (
+                  <span className="text-[10px] text-red-400">error</span>
+                )}
+                <button
+                  type="button"
+                  onClick={handleRemoveCaseAttachment}
+                  className="ml-auto rounded p-0.5 text-brand-accent hover:text-brand-ivory"
+                  aria-label="Quitar imagen adjunta"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
             )}
+            <form onSubmit={handleAskAi} className="flex gap-2">
+              <input
+                type="text"
+                value={aiInput}
+                onChange={(e) => setAiInput(e.target.value)}
+                onPaste={handleChatPaste}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAskAi(e);
+                  }
+                }}
+                placeholder="Pide un borrador, pega una captura (Ctrl+V) o pregunta dudas...  (Ctrl+Enter)"
+                className="flex-1 rounded-xl border border-white/[0.08] bg-brand-black px-4 py-3 text-sm outline-none focus:border-brand-gold/50 focus:bg-brand-dark transition-all shadow-inner"
+              />
+              <button
+                type="submit"
+                disabled={isAiThinking || attachedChatFile?.status === 'uploading' || (!aiInput.trim() && attachedChatFile?.status !== 'ready')}
+                className="flex items-center justify-center rounded-xl bg-brand-dark px-4 text-brand-ivory hover:bg-white/[0.04] disabled:opacity-50 transition-colors shadow-sm"
+              >
+                <Send className="h-5 w-5" />
+              </button>
+            </form>
           </div>
-          <form onSubmit={handleAskAi} className="flex gap-2">
-            <input
-              type="text"
-              value={aiInput}
-              onChange={(e) => setAiInput(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                  e.preventDefault();
-                  handleAskAi(e);
-                }
-              }}
-              placeholder="Pide un borrador, pregunta dudas...  (Ctrl+Enter)"
-              className="flex-1 rounded-xl border border-white/[0.08] bg-brand-black px-4 py-3 text-sm outline-none focus:border-brand-gold/50 focus:bg-brand-dark transition-all shadow-inner"
-            />
-            <button
-              type="submit"
-              disabled={isAiThinking || !aiInput.trim()}
-              className="flex items-center justify-center rounded-xl bg-brand-dark px-4 text-brand-ivory hover:bg-white/[0.04] disabled:opacity-50 transition-colors shadow-sm"
-            >
-              <Send className="h-5 w-5" />
-            </button>
-          </form>
         </div>
-      </div>
 
-      <CitationPanel
-        open={citationPanelOpen}
-        onClose={() => setCitationPanelOpen(false)}
-        citations={caseCitations}
-      />
-
-      {showShareModal && (
-        <ShareCaseModal caseId={caseData.id} onClose={() => setShowShareModal(false)} />
-      )}
-
-      {showDrivePicker && (
-        <DriveFilePicker
-          onSelect={handleImportFromDrive}
-          onClose={() => setShowDrivePicker(false)}
+        <CitationPanel
+          open={citationPanelOpen}
+          onClose={() => setCitationPanelOpen(false)}
+          citations={caseCitations}
         />
-      )}
 
-      {/* Modal para enviar alerta oficial por Gmail */}
-      <EmailAlertModal
-        isOpen={Boolean(selectedDeadlineToNotify)}
-        onClose={() => setSelectedDeadlineToNotify(null)}
-        initialData={selectedDeadlineToNotify || {}}
-      />
+        {showShareModal && (
+          <ShareCaseModal caseId={caseData.id} onClose={() => setShowShareModal(false)} />
+        )}
 
-      {/* Confirmacion de eliminacion */}
-      {deleteConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={() => setDeleteConfirm(null)}>
-          <div className="mx-4 w-full max-w-sm rounded-xl border border-white/[0.08] bg-brand-dark p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <h3 className="text-lg font-serif font-medium text-brand-ivory">Confirmar</h3>
-            <p className="mt-2 text-sm text-brand-accent/70">
-              {deleteConfirm.type === 'case'
-                ? `¿Eliminar el expediente ${caseData.id} de ${caseData.clientName}? Esta accion borrara permanentemente todos sus documentos, fechas, notas y resumenes.`
-                : deleteConfirm.type === 'doc' ? '¿Eliminar este documento?' : deleteConfirm.type === 'date' ? '¿Eliminar este plazo?' : '¿Eliminar esta nota?'}
-            </p>
-            <div className="mt-6 flex items-center justify-end gap-3">
-              <button
-                onClick={() => setDeleteConfirm(null)}
-                className="rounded-lg border border-white/[0.08] px-4 py-2 text-xs font-bold text-brand-accent transition-colors hover:bg-white/[0.06]"
-              >
-                Cancelar
-              </button>
-              <button
-                onClick={confirmDelete}
-                className="rounded-lg bg-red-500 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-red-600"
-              >
-                Eliminar
-              </button>
+        {showDrivePicker && (
+          <DriveFilePicker
+            onSelect={handleImportFromDrive}
+            onClose={() => setShowDrivePicker(false)}
+          />
+        )}
+
+        {/* Modal para enviar alerta oficial por Gmail */}
+        <EmailAlertModal
+          isOpen={Boolean(selectedDeadlineToNotify)}
+          onClose={() => setSelectedDeadlineToNotify(null)}
+          initialData={selectedDeadlineToNotify || {}}
+        />
+
+        {/* Confirmacion de eliminacion */}
+        {deleteConfirm && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={() => setDeleteConfirm(null)}>
+            <div className="mx-4 w-full max-w-sm rounded-xl border border-white/[0.08] bg-brand-dark p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+              <h3 className="text-lg font-serif font-medium text-brand-ivory">Confirmar</h3>
+              <p className="mt-2 text-sm text-brand-accent/70">
+                {deleteConfirm.type === 'case'
+                  ? `¿Eliminar el expediente ${caseData.id} de ${caseData.clientName}? Esta accion borrara permanentemente todos sus documentos, fechas, notas y resumenes.`
+                  : deleteConfirm.type === 'doc' ? '¿Eliminar este documento?' : deleteConfirm.type === 'date' ? '¿Eliminar este plazo?' : '¿Eliminar esta nota?'}
+              </p>
+              <div className="mt-6 flex items-center justify-end gap-3">
+                <button
+                  onClick={() => setDeleteConfirm(null)}
+                  className="rounded-lg border border-white/[0.08] px-4 py-2 text-xs font-bold text-brand-accent transition-colors hover:bg-white/[0.06]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  onClick={confirmDelete}
+                  className="rounded-lg bg-red-500 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-red-600"
+                >
+                  Eliminar
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {!mobileAiOpen && (
-        <button 
-          onClick={() => setMobileAiOpen(true)} 
-          className="absolute bottom-6 right-6 z-40 md:hidden flex h-14 w-14 items-center justify-center rounded-full bg-brand-gold text-brand-black shadow-2xl shadow-brand-gold/20"
-        >
-          <Bot className="h-6 w-6" />
-        </button>
+        {!mobileAiOpen && (
+          <button
+            onClick={() => setMobileAiOpen(true)}
+            className="absolute bottom-6 right-6 z-40 md:hidden flex h-14 w-14 items-center justify-center rounded-full bg-brand-gold text-brand-black shadow-2xl shadow-brand-gold/20"
+          >
+            <Bot className="h-6 w-6" />
+          </button>
+        )}
+      </div>
+      {showDocumentWriter && (
+        <DocumentWriter
+          firmProfile={firmProfile}
+          caseData={caseData}
+          onClose={() => setShowDocumentWriter(false)}
+          onSave={(doc) => {
+            const updatedDocs = [...documents, doc];
+            handleUpdate({ documents: updatedDocs });
+            toast.success(`"${doc.name}" guardado en el expediente`);
+            setShowDocumentWriter(false);
+          }}
+        />
       )}
-    </div>
-    {showDocumentWriter && (
-      <DocumentWriter
-        firmProfile={firmProfile}
-        caseData={caseData}
-        onClose={() => setShowDocumentWriter(false)}
-        onSave={(doc) => {
-          const updatedDocs = [...documents, doc];
-          handleUpdate({ documents: updatedDocs });
-          toast.success(`"${doc.name}" guardado en el expediente`);
-          setShowDocumentWriter(false);
-        }}
-      />
-    )}
-    <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
-    {showEditModal && (
-      <CreateCaseModal
-        initialData={caseData}
-        onClose={() => setShowEditModal(false)}
-        onSave={async (updatedData) => {
-          // Permite actualizar el ID si el usuario lo editó
-          const { documents, notes, importantDates, status, lastUpdate, ...changes } = updatedData;
-          await handleUpdate(changes);
-          toast.success('Datos del expediente actualizados');
-          if (changes.id && changes.id !== caseId) {
-             toast.success('ID de expediente modificado. Reabriendo biblioteca para refrescar datos.');
-             onClose();
-          }
-        }}
-      />
-    )}
-  </>
+      <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+      {showEditModal && (
+        <CreateCaseModal
+          initialData={caseData}
+          onClose={() => setShowEditModal(false)}
+          onSave={async (updatedData) => {
+            // Permite actualizar el ID si el usuario lo editó
+            const { documents, notes, importantDates, status, lastUpdate, ...changes } = updatedData;
+            await handleUpdate(changes);
+            toast.success('Datos del expediente actualizados');
+            if (changes.id && changes.id !== caseId) {
+              toast.success('ID de expediente modificado. Reabriendo biblioteca para refrescar datos.');
+              onClose();
+            }
+          }}
+        />
+      )}
+    </>
   );
 };
 
@@ -1426,9 +1620,8 @@ const CaseMessageBubble = ({ msg, onEdit, onDelete }) => {
               </button>
             )}
           </div>
-          <div className={`rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
-            isUser ? 'bg-brand-gold text-brand-black rounded-br-none' : 'bg-white/[0.03] border border-white/[0.08] text-brand-ivory rounded-bl-none'
-          }`}>
+          <div className={`rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${isUser ? 'bg-brand-gold text-brand-black rounded-br-none' : 'bg-white/[0.03] border border-white/[0.08] text-brand-ivory rounded-bl-none'
+            }`}>
             {isEditing ? (
               <div className="flex flex-col gap-2">
                 <textarea
@@ -1478,8 +1671,8 @@ const CaseMessageBubble = ({ msg, onEdit, onDelete }) => {
             ) : msg.role === 'ai' ? (
               <AiMessage content={msg.content} author="ai" />
             ) : msg.content.split('\n').map((line, lIdx) => (
-                <p key={lIdx} className="min-h-[1em]">{line}</p>
-              ))}
+              <p key={lIdx} className="min-h-[1em]">{line}</p>
+            ))}
           </div>
         </div>
       </div>
