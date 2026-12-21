@@ -1,7 +1,7 @@
 // Local text retrieval. No model or embedding service is called.
 const CHUNK_SIZE = 1600;
 const OVERLAP = 200;
-const STOP = new Set(('a al algo ante articulo articulos asi aun bajo cada como con contra cual cuando de del desde donde el ella en entre era es esa ese eso esta este esto fue ha hay la las le lo los mas me mi o para pero por que quien se sin sobre su sus un una uno unos unas y ya archivo documento documentos analiza analizar explica explicar resumen resumir adjunto adjunta favor').split(' '));
+const STOP = new Set(('a al algo ante articulo articulos asi aun bajo cada como con contra cual cuando de del desde donde el ella en entre era es esa ese eso esta este esto fue ha hay la las le lo los mas me mi o para pero por que quien se sin sobre su sus un una uno unos unas y ya archivo documento documentos pdf adjunto adjunta favor analiza analizar analicemos analicen analice analices analicemos analisis analizalo analizame analizalo explicame explica explicar expliquemos resumen resumir resume resumeme resumamos resumelo sintetiza sintetizar revisa revisar revisemos revisalo revisame describe describir detallame quiero necesito haz hacer').split(' '));
 const words = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().match(/[a-z0-9]+/g) || [];
 const stem = (word) => word.length > 5 && word.endsWith('es') && /(?:ion|ad|al|ar|er|ir)es$/.test(word)
   ? word.slice(0, -2) : word.length > 4 && word.endsWith('s') && /[aeio]s$/.test(word) ? word.slice(0, -1) : word;

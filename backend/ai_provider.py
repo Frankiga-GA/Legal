@@ -44,8 +44,8 @@ async def ask_selected_provider(
 
     target_max_tokens = min(max_output_tokens, output_limit, 3072)
     if selected == "groq":
-        target_max_tokens = min(target_max_tokens, 1536)
-    input_budget = 5400 if selected == "groq" else 11000
+        target_max_tokens = min(target_max_tokens, 2048)
+    input_budget = 4800 if selected == "groq" else 11000
     try:
         messages, context_notes = plan_chat_context(
             system_prompt=system_prompt, question=prompt_text, file_text=file_text,
@@ -57,48 +57,67 @@ async def ask_selected_provider(
     payload: dict[str, Any] = {"model": current_model, "messages": messages,
                                "temperature": temperature, "max_tokens": target_max_tokens, "top_p": 0.9}
     if selected == "groq":
-        payload["reasoning_effort"] = "medium" if file_text or len(prompt_text) > 500 else "low"
+        payload["reasoning_effort"] = "low"
         payload["include_reasoning"] = False
     if response_json:
         payload["response_format"] = {"type": "json_object"}
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    reservation = None
-    if selected.startswith("deepseek"):
-        reservation = await reserve_budget("deepseek", current_model, messages, target_max_tokens)
-    try:
-        async with httpx.AsyncClient(timeout=45) as client:
-            response = await client.post(url, json=payload, headers=headers)
-            if response.status_code == 429 and not reservation:
-                try:
-                    delay = float(response.headers.get("Retry-After", ""))
-                except ValueError:
-                    delay = 0
-                if 0 < delay <= 2:
-                    await asyncio.sleep(delay)
-                    response = await client.post(url, json=payload, headers=headers, timeout=8)
-    except httpx.TimeoutException:
-        raise HTTPException(status_code=504, detail=f"{name} tardó demasiado en responder. Intenta nuevamente.")
-    except httpx.RequestError:
-        raise HTTPException(status_code=503, detail=f"No se pudo conectar con {name}. Intenta nuevamente.")
+    text = ""
+    for attempt in range(2):
+        reservation = None
+        if selected.startswith("deepseek"):
+            reservation = await reserve_budget("deepseek", current_model, payload["messages"], payload["max_tokens"])
+        try:
+            async with httpx.AsyncClient(timeout=45) as client:
+                response = await client.post(url, json=payload, headers=headers)
+                if response.status_code == 429 and not reservation:
+                    try:
+                        delay = float(response.headers.get("Retry-After", ""))
+                    except ValueError:
+                        delay = 0
+                    if 0 < delay <= 2:
+                        await asyncio.sleep(delay)
+                        response = await client.post(url, json=payload, headers=headers, timeout=8)
+        except httpx.TimeoutException:
+            raise HTTPException(status_code=504, detail=f"{name} tardó demasiado en responder. Intenta nuevamente.")
+        except httpx.RequestError:
+            raise HTTPException(status_code=503, detail=f"No se pudo conectar con {name}. Intenta nuevamente.")
 
-    if response.status_code == 429:
-        raise HTTPException(status_code=429, detail=f"{name} alcanzó su límite temporal de solicitudes o tokens. Espera un momento y vuelve a intentar.")
-    if response.status_code == 413:
-        raise HTTPException(status_code=413, detail=f"{name} recibió una consulta demasiado grande. Divide el documento o reduce el historial.")
-    if response.status_code != 200:
-        print(f"Proveedor {name} respondió HTTP {response.status_code}")
-        raise HTTPException(status_code=503, detail=f"{name} no está disponible en este momento. Selecciona otro modelo o intenta más tarde.")
-    try:
-        data = response.json()
-        if reservation and isinstance(data.get("usage"), dict):
-            await settle_budget(reservation, data["usage"])
-        choices = data.get("choices") or []
-        message = (choices[0].get("message") or {}) if choices else {}
-        text = (message.get("content") or "").strip()
-    except (ValueError, TypeError, AttributeError):
-        text = ""
+        if response.status_code == 429:
+            raise HTTPException(status_code=429, detail=f"{name} alcanzó su límite temporal de solicitudes o tokens. Espera un momento y vuelve a intentar.")
+        if response.status_code == 413:
+            raise HTTPException(status_code=413, detail=f"{name} recibió una consulta demasiado grande. Divide el documento o reduce el historial.")
+        if response.status_code != 200:
+            print(f"Proveedor {name} respondió HTTP {response.status_code}")
+            raise HTTPException(status_code=503, detail=f"{name} no está disponible en este momento. Selecciona otro modelo o intenta más tarde.")
+        try:
+            data = response.json()
+            if reservation and isinstance(data.get("usage"), dict):
+                await settle_budget(reservation, data["usage"])
+            choices = data.get("choices") or []
+            message = (choices[0].get("message") or {}) if choices else {}
+            text = (message.get("content") or "").strip()
+        except (ValueError, TypeError, AttributeError):
+            text = ""
+        if text:
+            break
+        if attempt == 0:
+            # Some reasoning models can use the whole output allowance before
+            # producing visible text. Retry once with a larger allowance.
+            retry_limit = min(max(target_max_tokens * 2, 1024), 3072 if selected == "groq" else 6144)
+            try:
+                retry_messages, retry_notes = plan_chat_context(
+                    system_prompt=system_prompt, question=prompt_text, file_text=file_text,
+                    file_name=file_name, history=history,
+                    input_budget=3800 if selected == "groq" else 11000,
+                )
+            except ValueError:
+                break
+            payload["messages"] = retry_messages
+            payload["max_tokens"] = retry_limit
+            context_notes = retry_notes
     if not text:
-        raise HTTPException(status_code=503, detail=f"{name} devolvió una respuesta vacía. Intenta nuevamente.")
+        raise HTTPException(status_code=503, detail=f"{name} no generó texto tras reintentar. Intenta nuevamente o divide el documento.")
     if context_notes and not response_json:
         text += "\n\n" + " ".join(context_notes)
     return text

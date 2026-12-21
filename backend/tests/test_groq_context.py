@@ -13,6 +13,30 @@ from chat_context import plan_chat_context, estimate
 
 
 class GroqContextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_completion_retries_once_with_more_room(self):
+        import json
+        requests = []
+
+        def handler(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                return httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": {"content": None}}]})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Análisis del contrato."}}]})
+
+        original = httpx.AsyncClient
+        def factory(**kwargs):
+            return original(transport=httpx.MockTransport(handler), **kwargs)
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test"}), patch.object(httpx, "AsyncClient", side_effect=factory):
+            result = await ai_provider.ask_selected_provider(
+                "Analicemos el documento", temperature=.2, max_output_tokens=3072,
+                response_json=False, system_prompt="Eres LABORIS", history=None,
+                file_name="contrato.pdf", file_text="Contrato laboral. " * 300,
+                provider="groq", model=None)
+        self.assertEqual(result, "Análisis del contrato.")
+        self.assertEqual(len(requests), 2)
+        self.assertGreater(requests[1]["max_tokens"], requests[0]["max_tokens"])
+
     async def test_long_history_keeps_current_question_and_instructions(self):
         seen = []
 
