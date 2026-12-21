@@ -12,6 +12,7 @@ const ERROR_MESSAGES = {
 };
 
 export const friendlyError = (error) => {
+  if (error?.isAiServiceError) return error.message;
   const original = String(error?.message || error || '').trim();
   const msg = original.toLowerCase();
   if (msg.includes('timeout') || msg.includes('abort') || msg.includes('504')) return ERROR_MESSAGES.timeout;

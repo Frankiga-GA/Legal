@@ -247,7 +247,7 @@ export default function AdminPanel({ userEmail }) {
         maxMembers: 5,
         modules: ['dashboard', 'library', 'ai-chat', 'elperuano'],
         allowedAgents: ['civis', 'penalis', 'laboris'],
-        allowedModels: ['groq', 'bluesminds'],
+        allowedModels: ['groq'],
         active: true,
       });
     }
