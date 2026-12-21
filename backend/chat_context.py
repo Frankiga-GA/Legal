@@ -70,7 +70,12 @@ def plan_chat_context(*, system_prompt: str | None, question: str, file_text: st
         excerpt, shortened = select_text(file_text, question, min(1800, max(0, remaining - 48)))
         if not excerpt:
             raise ValueError("No queda espacio para el adjunto. Reduce las instrucciones del asistente.")
-        current = f"Archivo adjunto: {file_name or 'documento'}\n{excerpt}\n\nPregunta:\n{question}"
+        current = (
+            f"Solicitud del usuario:\n{question}\n\n"
+            f"El siguiente texto ya fue extraído del archivo {file_name or 'documento'}. "
+            "Analiza el contenido incluido y responde a la solicitud.\n"
+            f"--- INICIO DEL TEXTO EXTRAÍDO ---\n{excerpt}\n--- FIN DEL TEXTO EXTRAÍDO ---"
+        )
         remaining -= estimate(excerpt) + 48
         if shortened:
             notes.append("Se usaron fragmentos seleccionados del archivo adjunto.")

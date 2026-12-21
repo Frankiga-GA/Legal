@@ -13,6 +13,14 @@ from chat_context import plan_chat_context, estimate
 
 
 class GroqContextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_extracted_pdf_text_is_explicitly_included(self):
+        messages, _ = plan_chat_context(
+            system_prompt="Eres LABORIS", question="Analicemos el documento",
+            file_text="El trabajador recibe una remuneración mensual de 2500 soles.",
+            file_name="contrato.pdf", history=None, input_budget=4800)
+        self.assertIn("2500 soles", messages[-1]["content"])
+        self.assertIn("ya fue extraído", messages[-1]["content"])
+
     async def test_empty_completion_retries_once_with_more_room(self):
         import json
         requests = []
