@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ai_provider
+from chat_context import plan_chat_context, estimate
 
 
 class GroqContextTests(unittest.IsolatedAsyncioTestCase):
@@ -38,11 +39,22 @@ class GroqContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(messages), len(history) + 2)
         self.assertLessEqual(ai_provider._estimated_tokens(messages) + seen[0]["max_tokens"], 7000)
 
-    async def test_oversized_current_document_is_not_silently_truncated(self):
+    async def test_oversized_question_is_not_silently_truncated(self):
         with patch.dict(os.environ, {"GROQ_API_KEY": "test"}):
             with self.assertRaises(HTTPException) as error:
                 await ai_provider.ask_selected_provider(
-                    "analiza", temperature=.2, max_output_tokens=3072,
+                    "consulta " * 10000, temperature=.2, max_output_tokens=3072,
                     response_json=False, system_prompt="Eres LABORIS", history=None,
-                    file_name="documento", file_text="texto " * 10000, provider="groq", model=None)
+                    file_name=None, file_text=None, provider="groq", model=None)
         self.assertEqual(error.exception.status_code, 413)
+
+    async def test_large_context_is_bounded_with_explicit_notice(self):
+        messages, notes = plan_chat_context(
+            system_prompt="Eres LABORIS.\n\n" + "Instrucciones laborales. " * 1000,
+            question="¿Qué plazo tiene el despido?",
+            file_text="Texto de referencia laboral. " * 1000,
+            file_name="manual", history=[{"role": "user", "content": "historial " * 1000}] * 20,
+            input_budget=5400)
+        self.assertTrue(notes)
+        self.assertIn("¿Qué plazo tiene el despido?", messages[-1]["content"])
+        self.assertLessEqual(sum(estimate(m["content"]) + 12 for m in messages), 5400)

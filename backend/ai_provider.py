@@ -6,19 +6,11 @@ from typing import Any
 import httpx
 from fastapi import HTTPException
 from ai_budget import reserve_budget, settle_budget
+from chat_context import plan_chat_context
 
 
 def _estimated_tokens(messages: list[dict[str, str]]) -> int:
     return sum(len(message["content"].encode("utf-8")) // 3 + 12 for message in messages)
-
-
-def _fit_groq_history(messages: list[dict[str, str]], input_limit: int) -> None:
-    # Preserve the system instructions and current question. Drop oldest turns first.
-    while _estimated_tokens(messages) > input_limit and len(messages) > 1:
-        first_history = 1 if messages[0]["role"] == "system" else 0
-        if first_history >= len(messages) - 1:
-            break
-        messages.pop(first_history)
 
 
 async def ask_selected_provider(
@@ -50,43 +42,23 @@ async def ask_selected_provider(
     if not api_key:
         raise HTTPException(status_code=503, detail=f"{name} no está disponible en este momento.")
 
-    if file_text and file_text.strip():
-        prompt_text = (f"Archivo adjunto: {file_name or 'documento'}\n"
-                       f"--- INICIO DEL ARCHIVO ---\n{file_text.strip()}\n"
-                       f"--- FIN DEL ARCHIVO ---\n\n{prompt_text}")
-    messages: list[dict[str, str]] = []
-    if system_prompt and system_prompt.strip():
-        messages.append({"role": "system", "content": system_prompt.strip()})
-    for entry in history or []:
-        role = entry.get("role") if isinstance(entry, dict) else None
-        content = entry.get("content") if isinstance(entry, dict) else None
-        if role in ("user", "ai", "assistant", "system", "model") and content:
-            messages.append({"role": "assistant" if role in ("ai", "model") else role, "content": str(content)})
-    messages.append({"role": "user", "content": prompt_text})
-
     target_max_tokens = min(max_output_tokens, output_limit, 3072)
     if selected == "groq":
         target_max_tokens = min(target_max_tokens, 1536)
-        _fit_groq_history(messages, 7000 - target_max_tokens)
-        # Reserve less output space when the current input needs more room.
-        available = 7000 - _estimated_tokens(messages)
-        if available >= 256:
-            target_max_tokens = min(target_max_tokens, available)
-        if _estimated_tokens(messages) + target_max_tokens > 7000:
-            instructions = len((system_prompt or "").encode("utf-8"))
-            question = len(prompt_text.encode("utf-8"))
-            raise HTTPException(status_code=413, detail=(
-                f"El contexto de Groq es demasiado largo. Instrucciones: {instructions} bytes, "
-                f"consulta y adjunto: {question} bytes. Reduce las instrucciones del asistente "
-                "o divide el documento."
-            ))
-    elif selected.startswith("deepseek"):
-        estimated_input = sum(len(m["content"].encode("utf-8")) // 3 + 12 for m in messages)
-        if estimated_input > 12000:
-            raise HTTPException(status_code=413, detail="La consulta es demasiado extensa. Reduce el contexto o divide el documento.")
+    input_budget = 5400 if selected == "groq" else 11000
+    try:
+        messages, context_notes = plan_chat_context(
+            system_prompt=system_prompt, question=prompt_text, file_text=file_text,
+            file_name=file_name, history=history, input_budget=input_budget,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=413, detail=str(error)) from error
 
     payload: dict[str, Any] = {"model": current_model, "messages": messages,
                                "temperature": temperature, "max_tokens": target_max_tokens, "top_p": 0.9}
+    if selected == "groq":
+        payload["reasoning_effort"] = "medium" if file_text or len(prompt_text) > 500 else "low"
+        payload["include_reasoning"] = False
     if response_json:
         payload["response_format"] = {"type": "json_object"}
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
@@ -127,4 +99,6 @@ async def ask_selected_provider(
         text = ""
     if not text:
         raise HTTPException(status_code=503, detail=f"{name} devolvió una respuesta vacía. Intenta nuevamente.")
+    if context_notes and not response_json:
+        text += "\n\n" + " ".join(context_notes)
     return text
