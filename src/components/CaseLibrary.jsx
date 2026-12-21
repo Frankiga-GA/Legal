@@ -29,7 +29,7 @@ import CreateCaseModal from './CreateCaseModal';
 import MultiShareModal from './MultiShareModal';
 import { addCaseAsync, deleteCaseAsync, loadCases, updateCaseAsync } from '../services/caseStore';
 import { uploadDocumentToBackend } from '../services/documentBackendService';
-import { extractResolutionDetails } from '../services/geminiService';
+
 import { safeUUID } from '../utils/uuid';
 
 const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusTab, onFocusTabChange }) => {
@@ -151,53 +151,26 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
       const backendResponse = await uploadDocumentToBackend(file);
       const extractedText = String(backendResponse?.extracted_text || '').trim();
       
-      setUploadStatus('IA analizando resolución...');
-      const aiDetails = await extractResolutionDetails(extractedText);
-      
       const newDoc = {
         id: safeUUID(),
         name: file.name,
         size: (file.size / 1024).toFixed(2) + ' KB',
         date: new Date().toISOString().split('T')[0],
         type: file.type,
-        excerpt: aiDetails.latestProgress,
+        excerpt: `Texto extraído (${extractedText.length} caracteres).`,
         content: extractedText,
       };
-
       const caso = cases.find(c => c.id === caseId);
       const existingDocs = Array.isArray(caso.documents) ? caso.documents : [];
-      const existingDates = Array.isArray(caso.importantDates) ? caso.importantDates : [];
-      
-      const newImportantDates = [...existingDates];
-      if (Array.isArray(aiDetails.newDeadlines)) {
-        aiDetails.newDeadlines.forEach((dl, index) => {
-          newImportantDates.unshift({
-            id: `ai-dl-${Date.now()}-${index}`,
-            title: dl.title,
-            date: dl.date,
-            priority: dl.priority || 'Alta',
-            status: 'Pendiente',
-          });
-        });
-      }
-
-      const changes = {
-        latestProgress: aiDetails.latestProgress,
-        hearingLink: aiDetails.hearingLink || caso.hearingLink || '',
-        urgency: aiDetails.urgency || caso.urgency || 'Alta',
-        documents: [...existingDocs, newDoc],
-        importantDates: newImportantDates,
-        isAiUpdated: true,
-      };
-
+      const changes = { documents: [...existingDocs, newDoc] };
       await handleUpdateCase(caseId, changes);
-      setStatusMessage(`¡IA leyó la resolución y actualizó el expediente ${caseId}!`);
+      setStatusMessage(`Documento guardado en el expediente ${caseId}.`);
 
       // Instantly open the unified case workspace
       onOpenCase(caseId);
     } catch (error) {
       console.error('Error in quick upload:', error);
-      setStatusMessage(`Error al procesar con IA: ${error.message}`);
+      setStatusMessage(`Error al guardar el documento: ${error.message}`);
     } finally {
       setUploadingCaseId(null);
       setUploadStatus('');

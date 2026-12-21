@@ -139,7 +139,7 @@ export default function AdminPanel({ userEmail }) {
         maxCases: 20,
         modules: ['dashboard', 'library', 'ai-chat', 'elperuano'],
         allowedAgents: ['civis', 'penalis', 'laboris'],
-        allowedModels: ['groq', 'bluesminds'],
+        allowedModels: ['groq'],
         active: true,
       });
     }

@@ -33,7 +33,7 @@ import {
 // src/components/CaseWorkspace.jsx
 import toast, { Toaster } from 'react-hot-toast';
 
-import { askGeminiAboutCase, isGeminiConfigured, extractResolutionDetails, abortActiveRequest, SYSTEM_PROMPT_LEGAL_PERU } from '../services/geminiService';
+import { askGeminiAboutCase, isGeminiConfigured, abortActiveRequest, SYSTEM_PROMPT_LEGAL_PERU } from '../services/geminiService';
 import { searchLegalContext } from '../services/ragService';
 import { uploadDocumentToBackend, processDocumentFromUrl } from '../services/documentBackendService';
 import { uploadFileToStorage } from '../services/supabaseStorageService';
@@ -112,10 +112,10 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
     return allowedA - allowedB;
   });
 
-  const getEffectiveSystemPrompt = () => {
+  const getEffectiveSystemPrompt = (question) => {
     if (!activeAssistant) return null;
     const basePrompt = activeAssistant.systemPrompt || SYSTEM_PROMPT_LEGAL_PERU;
-    const { contextPrompt } = buildKnowledgeContext(activeAssistant.id);
+    const { contextPrompt } = buildKnowledgeContext(activeAssistant.id, question);
     return contextPrompt ? `${basePrompt}\n\n${contextPrompt}` : basePrompt;
   };
 
@@ -300,50 +300,8 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
       const backendResponse = await uploadDocumentToBackend(file);
       const extractedText = String(backendResponse?.extracted_text || '').trim();
 
-      let excerpt = extractedText ? `Texto extraído (${extractedText.length} caracteres).` : 'Archivo subido. No se pudo extraer texto.';
-      let aiChanges = {};
-
-      if (extractedText) {
-        setDocumentUploadStatus('IA analizando resolución…');
-        try {
-          const aiDetails = await extractResolutionDetails(extractedText);
-          // Incorporar fechas encontradas por IA
-          const newImportantDates = [...importantDates];
-          if (Array.isArray(aiDetails.newDeadlines)) {
-            aiDetails.newDeadlines.forEach((dl, idx) => {
-              newImportantDates.unshift({
-                id: `ai-dl-${Date.now()}-${idx}`,
-                title: dl.title,
-                date: dl.date,
-                priority: dl.priority || 'Alta',
-                status: 'Pendiente',
-              });
-            });
-          }
-          aiChanges = {
-            latestProgress: aiDetails.latestProgress,
-            hearingLink: aiDetails.hearingLink || caseData.hearingLink || '',
-            urgency: aiDetails.urgency || caseData.urgency || 'Alta',
-            importantDates: newImportantDates,
-            isAiUpdated: true,
-          };
-          setDocumentUploadStatus('Documento analizado y expediente actualizado.');
-          // Mensaje de toast success
-          if (showToast) showToast.success('Documento procesado correctamente');
-          // Notificar al chat de IA
-          setAiMessages(prev => [
-            ...prev,
-            { role: 'ai', content: `Acabo de leer el nuevo documento "${file.name}".\n\nResumen: ${aiDetails.latestProgress}\n\n¿Deseas que redacte un escrito o respuesta basada en esto?` }
-          ]);
-        } catch (aiError) {
-          setDocumentUploadStatus('Documento cargado sin análisis IA profundo.');
-          if (showToast) showToast.error('Error al analizar con IA');
-        }
-      } else {
-        setDocumentUploadStatus('Documento sin texto extraíble.');
-        if (showToast) showToast('No se pudo extraer texto del documento', { icon: '⚠️' });
-      }
-
+      const excerpt = extractedText ? `Texto extraído (${extractedText.length} caracteres).` : 'Archivo sin texto extraíble.';
+      setDocumentUploadStatus('Documento guardado sin análisis de IA.');
       const newDoc = {
         id: safeUUID(),
         name: file.name,
@@ -357,7 +315,6 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
 
       handleUpdate({
         documents: [...documents, newDoc],
-        ...aiChanges,
       });
     } catch (error) {
       console.error(error);
@@ -380,9 +337,9 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
     const today = new Date().toISOString().split('T')[0];
 
     const newDocs = [];
-    let currentImportantDates = [...importantDates];
-    let latestAiChanges = {};
-    const newAiMessages = [];
+
+
+
 
     try {
       const { downloadDriveFileAsFile } = await import('../services/googleDriveService');
@@ -403,42 +360,6 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
           extractedText = String(backendResponse?.extracted_text || '').trim();
           excerpt = extractedText ? `Texto extraído (${extractedText.length} caracteres).` : 'Archivo de Drive. No se pudo extraer texto.';
 
-          // 3. Análisis de IA
-          if (extractedText) {
-            setDocumentUploadStatus(`IA analizando "${f.name}"...`);
-            try {
-              const aiDetails = await extractResolutionDetails(extractedText);
-
-              if (Array.isArray(aiDetails.newDeadlines)) {
-                aiDetails.newDeadlines.forEach((dl, idx) => {
-                  currentImportantDates.unshift({
-                    id: `ai-dl-${Date.now()}-${idx}`,
-                    title: dl.title,
-                    date: dl.date,
-                    priority: dl.priority || 'Alta',
-                    status: 'Pendiente',
-                  });
-                });
-              }
-
-              latestAiChanges = {
-                latestProgress: aiDetails.latestProgress,
-                hearingLink: aiDetails.hearingLink || latestAiChanges.hearingLink || caseData.hearingLink || '',
-                urgency: aiDetails.urgency || latestAiChanges.urgency || caseData.urgency || 'Alta',
-                isAiUpdated: true,
-              };
-
-              newAiMessages.push({
-                role: 'ai',
-                content: `Acabo de leer el documento de Drive "${f.name}".\n\nResumen: ${aiDetails.latestProgress}\n\n¿Deseas que redacte un escrito o respuesta basada en esto?`
-              });
-
-              if (showToast) showToast.success(`"${f.name}" procesado por IA`);
-            } catch (aiError) {
-              console.warn('Error en IA para Drive:', aiError);
-              if (showToast) showToast.error(`Análisis IA falló para "${f.name}"`);
-            }
-          }
         } catch (downloadError) {
           console.error('Error procesando archivo de Drive:', downloadError);
           excerpt = 'Error al descargar o procesar el archivo.';
@@ -462,13 +383,9 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
       // Actualizar el estado con todos los cambios acumulados
       handleUpdate({
         documents: [...documents, ...newDocs],
-        importantDates: currentImportantDates,
-        ...latestAiChanges,
-      });
 
-      if (newAiMessages.length > 0) {
-        setAiMessages(prev => [...prev, ...newAiMessages]);
-      }
+
+      });
 
       if (showToast) showToast.success(`${newDocs.length} archivo(s) importado(s) correctamente`);
 
@@ -561,9 +478,7 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
     if (!cleanQuestion || isAiThinking) return;
 
     const displayQuestion = fileContext ? `${cleanQuestion}\n\n📎 ${fileContext.fileName}` : cleanQuestion;
-    const promptForModel = fileContext?.fileText
-      ? `[IMAGEN ADJUNTA: ${fileContext.fileName}]\n--- TEXTO EXTRAÍDO DE LA IMAGEN ---\n${fileContext.fileText}\n--- FIN DE IMAGEN ---\n\nConsulta del usuario:\n${cleanQuestion}`
-      : cleanQuestion;
+    const promptForModel = cleanQuestion;
 
     const pendingId = safeUUID();
     setAiMessages(prev => [...prev,
@@ -587,7 +502,10 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
         notes,
         importantDates,
         officialReferences,
-        systemPrompt: getEffectiveSystemPrompt(),
+        systemPrompt: getEffectiveSystemPrompt(cleanQuestion),
+        retrievalQuery: cleanQuestion,
+        fileName: fileContext?.fileName,
+        fileText: fileContext?.fileText,
         history,
       });
       setAiMessages(prev => prev.map((m) =>
@@ -652,7 +570,8 @@ const CaseWorkspace = ({ caseId, onClose, session }) => {
         notes,
         importantDates,
         officialReferences,
-        systemPrompt: getEffectiveSystemPrompt(),
+        systemPrompt: getEffectiveSystemPrompt(newText),
+        retrievalQuery: newText,
         history,
       });
       setAiMessages((prev) =>

@@ -20,11 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-import tempfile
-try:
-    import google.generativeai as genai
-except ImportError:
-    genai = None
+
 
 import httpx
 import pdfplumber
@@ -234,69 +230,29 @@ class EmailAlertRequest(BaseModel):
     custom_message: str | None = None
 
 
-def _extract_text_from_image(content_bytes: bytes, mime_type: str) -> str:
-    import base64
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY no esta configurada en el backend.")
-    
-    base64_image = base64.b64encode(content_bytes).decode("utf-8")
-    
-    prompt = (
-        "Por favor, transcribe de forma precisa todo el texto visible en este documento o imagen. "
-        "Si es una conversación, tabla o documento formal, mantén su estructura. "
-        "Si no contiene texto legible, describe brevemente el contenido visual relevante. "
-        "Responde SOLAMENTE con el contenido extraído, sin comentarios adicionales."
-    )
-    
-    payload = {
-        "contents": [{
-            "parts": [
-                {"text": prompt},
-                {"inline_data": {"mime_type": mime_type, "data": base64_image}}
-            ]
-        }],
-        "generationConfig": {
-            "temperature": 0.1,
-            "maxOutputTokens": 4096,
-        }
-    }
-    
-    headers = {
-        "Content-Type": "application/json",
-    }
-    
-    vision_models = [
-        "gemini-3-flash-preview",
-        "gemini-3.1-flash-lite-preview",
-        "gemini-flash-lite-latest",
-        "gemini-flash-latest",
-    ]
-    last_err = ""
-
-    for model_name in vision_models:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        try:
-            with httpx.Client(timeout=90) as client:
-                response = client.post(url, json=payload, headers=headers)
-                
-            if response.status_code == 200:
-                data = response.json()
-                candidates = data.get("candidates") or []
-                if candidates:
-                    parts = candidates[0].get("content", {}).get("parts", [])
-                    extracted = "".join(
-                        p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")
-                    ).strip()
-                    if extracted:
-                        return extracted
-            else:
-                last_err = f"Gemini Vision {response.status_code}: {response.text}"
-        except Exception as e:
-            last_err = str(e)
-            continue
-
-    raise RuntimeError(f"No se pudo extraer texto por OCR. Ultimo error: {last_err}")
+def _extract_text_locally(content: bytes, is_pdf: bool = False) -> str:
+    """OCR without a model API. Tesseract must be installed on the host."""
+    try:
+        import pytesseract
+        from PIL import Image
+        pytesseract.get_tesseract_version()
+        if is_pdf:
+            import pymupdf
+            pages = []
+            with pymupdf.open(stream=content, filetype="pdf") as pdf:
+                for page in pdf:
+                    native = page.get_text().strip()
+                    if native:
+                        pages.append(native)
+                    else:
+                        pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
+                        image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                        pages.append(pytesseract.image_to_string(image, lang="spa").strip())
+            return "\n\n".join(pages).strip()
+        with Image.open(io.BytesIO(content)) as image:
+            return pytesseract.image_to_string(image, lang="spa").strip()
+    except Exception as error:
+        raise RuntimeError("No se pudo leer el escaneo localmente. Sube un PDF con texto seleccionable o un archivo Word/TXT.") from error
 
 
 def _read_text_from_upload(upload: UploadFile) -> str:
@@ -312,38 +268,36 @@ def _read_text_from_upload(upload: UploadFile) -> str:
 
     if filename.endswith((".jpg", ".jpeg", ".png", ".webp")) or content_type.startswith("image/"):
         try:
-            mime = content_type if content_type.startswith("image/") else "image/jpeg"
-            return _extract_text_from_image(content, mime)
+            return _extract_text_locally(content)
         except Exception as e:
             print(f"Error OCR Vision: {e}")
             raise RuntimeError(f"No se pudo extraer texto de la imagen: {e}")
 
     if filename.endswith(".pdf") or content_type == "application/pdf":
         text = ""
+        pages = []
+        needs_ocr = False
         try:
             with pdfplumber.open(io.BytesIO(content)) as pdf:
                 pages = [page.extract_text() or "" for page in pdf.pages]
+                needs_ocr = any(not text_page.strip() and bool(page.images) for page, text_page in zip(pdf.pages, pages))
             text = "\n\n".join(part.strip() for part in pages if part.strip()).strip()
         except Exception as e:
             print(f"pdfplumber exception: {e}")
 
         # Si pdfplumber extrajo texto nativo, lo usamos directamente
-        if len(text.strip()) > 5:
+        if len(text.strip()) > 5 and not needs_ocr:
             return text.strip()
 
         # 2. Si no hay suficiente texto nativo, intentamos OCR
         try:
-            ocr_text = _extract_text_from_image(content, "application/pdf")
+            ocr_text = _extract_text_locally(content, is_pdf=True)
             if ocr_text:
                 return ocr_text
         except Exception as e:
-            print(f"Gemini PDF Vision exception: {e}")
+            print(f"OCR local no disponible: {type(e).__name__}")
 
-        # Si el OCR falló pero pdfplumber obtuvo algo de texto, devolvemos lo que obtuvo
-        if text.strip():
-            return text.strip()
-
-        return "[Aviso: Este documento PDF parece ser un escaneo o imagen sin capa de texto seleccionable.]"
+        raise RuntimeError("El PDF contiene páginas sin texto seleccionable. Sube una versión con OCR, Word o TXT.")
 
     if filename.endswith(".docx") or content_type in {
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -425,166 +379,14 @@ async def _ask_gemini(
     provider: str | None = None,
     model: str | None = None,
 ) -> str:
-    """Llama a Groq o Bluesminds (OpenAI-compatible) según el proveedor seleccionado."""
-    import httpx
-    from typing import Any
+    """Genera una respuesta con el proveedor seleccionado."""
+    from ai_provider import ask_selected_provider
 
-    selected_provider = (provider or "").lower().strip()
-    selected_model = (model or "").lower().strip()
-    
-    is_deepseek_pro = (
-        selected_provider in ("deepseek-pro", "deepseek_pro")
-        or "deepseek-v4-pro" in selected_model
-        or "deepseek-pro" in selected_model
-        or "deepseek-reasoner" in selected_model
+    return await ask_selected_provider(
+        prompt_text, temperature=temperature, max_output_tokens=max_output_tokens,
+        response_json=response_json, system_prompt=system_prompt, history=history,
+        file_name=file_name, file_text=file_text, provider=provider, model=model,
     )
-    is_deepseek_flash = (
-        selected_provider in ("deepseek-flash", "deepseek_flash")
-        or (selected_provider == "deepseek" and not is_deepseek_pro)
-        or "deepseek-flash" in selected_model
-        or "deepseek-chat" in selected_model
-    )
-    is_bluesminds = selected_provider == "bluesminds" or ("nemotron" in selected_model or "bluesminds" in selected_model)
-
-    deepseek_key = os.getenv("DEEPSEEK_API_KEY")
-    deepseek_url = f"{os.getenv('DEEPSEEK_BASE_URL', 'https://api.deepseek.com').rstrip('/')}/chat/completions"
-
-    bluesminds_key = os.getenv("BLUESMINDS_API_KEY")
-    bluesminds_url = f"{os.getenv('BLUESMINDS_BASE_URL', 'https://api.bluesminds.com/v1').rstrip('/')}/chat/completions"
-    
-    groq_key = os.getenv("GROQ_API_KEY")
-    groq_url = "https://api.groq.com/openai/v1/chat/completions"
-
-    # Inyección del archivo completo sin cortes restrictivos
-    if file_text and file_text.strip():
-        max_file_chars = 3000000  # Soporta expedientes completos de cientos de páginas
-        clean_file = file_text.strip()
-        if len(clean_file) > max_file_chars:
-            clean_file = clean_file[:max_file_chars] + "\n\n[...texto truncado al límite de 3,000,000 de caracteres...]"
-        file_block = (
-            f"Archivo adjunto: {file_name or 'documento'}\n"
-            f"--- INICIO DEL ARCHIVO ---\n"
-            f"{clean_file}\n"
-            f"--- FIN DEL ARCHIVO ---\n\n"
-        )
-        prompt_text = file_block + prompt_text
-
-    if len(prompt_text) > 3500000:
-        prompt_text = prompt_text[:3500000]
-
-    # Construir lista de intentos ordenados (con límites ampliados)
-    attempts: list[dict[str, Any]] = []
-    if is_deepseek_pro:
-        # Pago avanzado (DeepSeek V4 Pro)
-        if deepseek_key:
-            attempts.append({"name": "DeepSeek V4 Pro", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-v4-pro", "max_tokens": 8192, "timeout": 90})
-            attempts.append({"name": "DeepSeek Flash", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-flash", "max_tokens": 8192, "timeout": 60})
-        if groq_key:
-            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 4096, "timeout": 45})
-        if bluesminds_key:
-            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 4096, "timeout": 60})
-    elif is_deepseek_flash:
-        # Pago medio (DeepSeek Flash)
-        if deepseek_key:
-            attempts.append({"name": "DeepSeek Flash", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-flash", "max_tokens": 8192, "timeout": 60})
-            attempts.append({"name": "DeepSeek V4 Pro", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-v4-pro", "max_tokens": 8192, "timeout": 90})
-        if groq_key:
-            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 4096, "timeout": 45})
-        if bluesminds_key:
-            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 4096, "timeout": 60})
-    elif is_bluesminds:
-        # Gratis medio (Bluesminds)
-        if bluesminds_key:
-            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 4096, "timeout": 60})
-            attempts.append({"name": "Bluesminds Nano Reasoning", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "max_tokens": 4096, "timeout": 45})
-        if groq_key:
-            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 4096, "timeout": 45})
-        if deepseek_key:
-            attempts.append({"name": "DeepSeek Flash", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-flash", "max_tokens": 8192, "timeout": 60})
-    else:
-        # Gratis bajo (Groq)
-        if groq_key:
-            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 4096, "timeout": 45})
-            attempts.append({"name": "Groq Qwen 27B", "url": groq_url, "key": groq_key, "model": "qwen/qwen3.8-27b", "max_tokens": 4096, "timeout": 45})
-        if bluesminds_key:
-            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 4096, "timeout": 60})
-            attempts.append({"name": "Bluesminds Nano Reasoning", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "max_tokens": 4096, "timeout": 45})
-        if deepseek_key:
-            attempts.append({"name": "DeepSeek Flash", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-flash", "max_tokens": 8192, "timeout": 60})
-
-    if not attempts:
-        raise RuntimeError("No hay proveedores de IA configurados (se requiere GROQ_API_KEY, BLUESMINDS_API_KEY o DEEPSEEK_API_KEY).")
-
-    messages: list[dict[str, str]] = []
-    if system_prompt and system_prompt.strip():
-        messages.append({"role": "system", "content": system_prompt.strip()})
-
-    if history:
-        for entry in history:
-            role = entry.get("role") if isinstance(entry, dict) else None
-            content = entry.get("content") if isinstance(entry, dict) else None
-            if role in ("user", "ai", "assistant", "system", "model") and content:
-                normalized = "assistant" if role in ("ai", "model") else role
-                messages.append({"role": normalized, "content": str(content)})
-
-    messages.append({"role": "user", "content": prompt_text})
-
-    last_error_text = ""
-    for attempt in attempts:
-        attempt_name = attempt["name"]
-        target_url = attempt["url"]
-        api_key = attempt["key"]
-        current_model = attempt["model"]
-        target_max_tokens = min(max_output_tokens, attempt.get("max_tokens", 2500))
-
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-
-        payload: dict[str, Any] = {
-            "model": current_model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": target_max_tokens,
-            "top_p": 0.9,
-        }
-        if response_json:
-            payload["response_format"] = {"type": "json_object"}
-
-        try:
-            async with httpx.AsyncClient(timeout=attempt.get("timeout", 30)) as client:
-                response = await client.post(target_url, json=payload, headers=headers)
-
-            if response.status_code == 200:
-                data = response.json()
-                choices = data.get("choices") or []
-                if not choices:
-                    raise RuntimeError(f"{attempt_name} devolvió respuesta vacía: {data}")
-                msg_obj = choices[0].get("message") or {}
-                extracted = msg_obj.get("content") or ""
-                if not extracted:
-                    extracted = msg_obj.get("reasoning_content") or ""
-                extracted = extracted.strip()
-                if not extracted:
-                    raise RuntimeError(f"{attempt_name} devolvió contenido vacío")
-                return extracted
-            elif response.status_code in (413, 429, 404, 503, 504, 410, 502):
-                last_error_text = response.text
-                print(f"Fallback desde {attempt_name} ({response.status_code}): {last_error_text[:200]}")
-                continue
-            else:
-                last_error_text = f"HTTP {response.status_code}: {response.text[:200]}"
-                print(f"Error en {attempt_name}: {last_error_text}")
-                continue
-        except Exception as e:
-            last_error_text = str(e)
-            print(f"Excepción llamando a {attempt_name}: {e}")
-            continue
-
-    raise RuntimeError(f"Todos los modelos fallaron. Último error: {last_error_text}")
-
-
 
 def _build_file_generation_prompt(payload: GenerateFileRequest) -> str:
     clean_file_text = (payload.file_text or "").strip()
@@ -1149,61 +951,26 @@ async def process_url(
 ) -> dict[str, str]:
     check_rate_limit(user.user_id, limit=5, period=60)
     
-    if genai is None:
-        raise HTTPException(status_code=501, detail="El servicio de Gemini Vision (google-generativeai) no está disponible en este entorno.")
-
-    
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=500, detail="GEMINI_API_KEY no configurada en el servidor.")
-        
-    genai.configure(api_key=api_key)
-    
-    # 1. Download file from Supabase URL to a temp file
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-            tmp_path = tmp.name
-            async with httpx.AsyncClient(timeout=60) as client:
-                async with client.stream('GET', payload.url) as response:
-                    if response.status_code != 200:
-                        raise HTTPException(status_code=400, detail="No se pudo descargar el archivo.")
-                    async for chunk in response.aiter_bytes():
-                        tmp.write(chunk)
-    except Exception as e:
-        print(f"Error downloading file: {e}")
-        raise HTTPException(status_code=500, detail="Error descargando el archivo interno.")
-        
-    # 2. Upload to Gemini File API and process
-    try:
-        uploaded_file = genai.upload_file(path=tmp_path, display_name=payload.file_name)
-        
-        genai.configure(api_key=api_key)
-        model = genai.GenerativeModel('gemini-3.5-flash')
-        prompt = "Transcribe todo el texto visible de este documento de forma precisa. No añadas comentarios ni resúmenes, solo devuelve el texto extraído."
-        response = model.generate_content([uploaded_file, prompt])
-        
-        extracted_text = response.text
-        
-        # Limpieza manual
-        try:
-            os.remove(tmp_path)
-            genai.delete_file(uploaded_file.name)
-        except Exception:
-            pass
-            
-        return {
-            "file_name": payload.file_name,
-            "file_type": payload.file_type or "application/pdf",
-            "extracted_text": extracted_text,
-        }
-    except Exception as e:
-        print(f"Error con Gemini API: {e}")
-        try:
-            os.remove(tmp_path)
-        except Exception:
-            pass
-        raise HTTPException(status_code=500, detail="Error procesando el documento con Gemini.")
-
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.get(payload.url)
+        if response.status_code != 200:
+            raise HTTPException(400, "No se pudo descargar el archivo.")
+        from starlette.datastructures import Headers
+        upload = UploadFile(
+            file=io.BytesIO(response.content), filename=payload.file_name,
+            headers=Headers({"content-type": payload.file_type or "application/pdf"}),
+        )
+        extracted_text = _read_text_from_upload(upload)
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(500, detail=f"No se pudo extraer el texto: {error}")
+    return {
+        "file_name": payload.file_name,
+        "file_type": payload.file_type or "application/pdf",
+        "extracted_text": extracted_text,
+    }
 
 @app.post("/ai/raw", response_model=RawAskResponse)
 async def ai_raw(
@@ -1226,6 +993,8 @@ async def ai_raw(
             provider=payload.provider,
             model=payload.model,
         )
+    except HTTPException:
+        raise
     except Exception as error:
         print(f"Error calling AI in ai_raw: {error}")
         raise HTTPException(status_code=502, detail=f"No se pudo procesar con la IA: {str(error)}")
@@ -1239,19 +1008,11 @@ def get_ai_models() -> dict[str, Any]:
         "models": [
             {
                 "id": "groq",
-                "name": "Gratis bajo",
+                "name": "Gratis",
                 "provider": "groq",
                 "model": "openai/gpt-oss-120b",
-                "badge": "Bajo",
+                "badge": "Gratis",
                 "description": "Respuestas rápidas para redacción y consultas ágiles."
-            },
-            {
-                "id": "bluesminds",
-                "name": "Gratis medio",
-                "provider": "bluesminds",
-                "model": "nvidia/nemotron-3-ultra-550b-a55b",
-                "badge": "Medio",
-                "description": "Análisis profundo para expedientes y doctrina extensa."
             },
             {
                 "id": "deepseek-flash",
@@ -1507,6 +1268,56 @@ async def save_system_knowledge(assistant_id: str, payload: dict[str, Any]):
         raise HTTPException(400, "Se esperaba un array de documentos")
     public_url = await _save_cloud_json(f"system/knowledge/{clean_id}.json", documents)
     return {"ok": True, "url": public_url, "count": len(documents)}
+
+
+def _knowledge_item_path(assistant_id: str, document_id: str = "") -> str:
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", assistant_id) or (document_id and not re.fullmatch(r"[a-zA-Z0-9_-]+", document_id)):
+        raise HTTPException(400, "Identificador de documento no válido.")
+    base = f"system/knowledge-items/{assistant_id}"
+    return f"{base}/{document_id}.json" if document_id else base
+
+
+@app.get("/system/knowledge-items/{assistant_id}")
+async def list_knowledge_items(assistant_id: str, user: CurrentUser = Depends(current_user)):
+    prefix = _knowledge_item_path(assistant_id)
+    url, key = _get_supabase_config()
+    if not url or not key:
+        raise HTTPException(503, "Almacenamiento no disponible.")
+    ids = []
+    async with httpx.AsyncClient(timeout=20) as client:
+        offset = 0
+        while True:
+            response = await client.post(
+                f"{url}/storage/v1/object/list/case-documents",
+                headers={"apikey": key, "Authorization": f"Bearer {key}"},
+                json={"prefix": prefix, "limit": 100, "offset": offset, "sortBy": {"column": "name", "order": "asc"}},
+            )
+            if response.status_code != 200:
+                raise HTTPException(503, "No se pudo listar la biblioteca.")
+            entries = response.json()
+            ids.extend(item["name"][:-5] for item in entries if item.get("name", "").endswith(".json"))
+            if len(entries) < 100:
+                break
+            offset += 100
+    return {"ids": ids}
+
+
+@app.get("/system/knowledge-items/{assistant_id}/{document_id}")
+async def get_knowledge_item(assistant_id: str, document_id: str, user: CurrentUser = Depends(current_user)):
+    data = await _read_cloud_json(_knowledge_item_path(assistant_id, document_id))
+    if not isinstance(data, dict):
+        raise HTTPException(404, "Documento no disponible.")
+    return {"document": data}
+
+
+@app.post("/system/knowledge-items/{assistant_id}/{document_id}")
+async def save_knowledge_item(assistant_id: str, document_id: str, payload: dict[str, Any], user: CurrentUser = Depends(current_user)):
+    path = _knowledge_item_path(assistant_id, document_id)
+    document = payload.get("document")
+    if not isinstance(document, dict) or document.get("id") != document_id:
+        raise HTTPException(400, "Documento no válido.")
+    await _save_cloud_json(path, document)
+    return {"ok": True}
 
 
 @app.post("/upload-avatar")

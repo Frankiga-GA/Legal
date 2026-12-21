@@ -8,6 +8,7 @@
 // =============================================================================
 
 import { isSupabaseConfigured, supabase } from '../utils/supabase';
+import { prepareAttachment, retrieveDocumentFragments } from './documentRetrieval';
 
 // Control de peticion activa. Al iniciar una nueva, se aborta la anterior
 // automaticamente. Cada componente llama a abortActiveRequest() al
@@ -21,7 +22,7 @@ export const abortActiveRequest = () => {
   }
 };
 
-const REQUEST_TIMEOUT = 120000; // 120s max (2 min) para documentos legales extensos y modelos 550B
+const REQUEST_TIMEOUT = 55000; // 120s max (2 min) para documentos legales extensos y modelos 550B
 
 const fetchWithSignal = (url, options = {}) => {
   abortActiveRequest();
@@ -47,53 +48,12 @@ const fetchWithSignal = (url, options = {}) => {
     });
 };
 
-const fetchWithRetry = async (url, options, retries = 1) => {
-  for (let i = 0; i <= retries; i++) {
-    try {
-      const response = await fetchWithSignal(url, options);
-      if (!response.ok && i === retries) return response;
-      if (!response.ok) continue;
-      return response;
-    } catch (err) {
-      if (err.message === 'USER_ABORT') {
-        throw new Error('USER_ABORT');
-      }
-      if (err.message === 'TIMEOUT' || err.name === 'AbortError') {
-        if (i === retries) throw new Error('La IA no respondió a tiempo. Intentalo de nuevo.');
-      } else if (i === retries) {
-        throw err;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1000 * (i + 1)));
-    }
-  }
-};
-
 // Cache simple de respuestas para evitar pedidos duplicados.
 const responseCache = new Map();
 const CACHE_MAX = 60;
 const CACHE_TTL = 5 * 60 * 1000;
 
-const cacheKey = (params) => {
-  const promptText = params.prompt || '';
-  // Use length, start, middle, and end to avoid collisions in legal boilerplate
-  const length = promptText.length;
-  const start = promptText.slice(0, 50);
-  const mid = promptText.slice(Math.max(0, Math.floor(length / 2) - 25), Math.floor(length / 2) + 25);
-  const end = promptText.slice(-50);
-  
-  return JSON.stringify({
-    len: length,
-    st: start,
-    md: mid,
-    ed: end,
-    s: params.systemPrompt?.slice(0, 50),
-    h: params.history?.length || 0,
-    f: params.fileName || null,
-    t: params.temperature ?? 0.25,
-    m: params.maxOutputTokens ?? 2048,
-    r: params.responseJson ?? false,
-  });
-};
+const cacheKey = (params) => JSON.stringify(params);
 
 const cacheGet = (key) => {
   const entry = responseCache.get(key);
@@ -193,11 +153,13 @@ export const askBackend = async ({
   history = null,
   fileName = null,
   fileText = null,
+  retrievalQuery = null,
   provider = null,
   model = null,
 }) => {
-  const activeProvider = provider || (typeof window !== 'undefined' ? localStorage.getItem('lusti-ai-provider') : null);
-  const activeModel = model || (typeof window !== 'undefined' ? localStorage.getItem('lusti-ai-model') : null);
+  const savedProvider = typeof window !== 'undefined' ? localStorage.getItem('lusti-ai-provider') : null;
+  const activeProvider = provider || (savedProvider === 'bluesminds' ? 'groq' : savedProvider);
+  const activeModel = model || (savedProvider === 'bluesminds' ? null : (typeof window !== 'undefined' ? localStorage.getItem('lusti-ai-model') : null));
 
   const key = cacheKey({ prompt, systemPrompt, history, fileName, temperature, maxOutputTokens, responseJson, activeProvider, activeModel });
   if (key && !fileText) {
@@ -209,7 +171,7 @@ export const askBackend = async ({
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const response = await fetchWithRetry('/api/ai/raw', {
+  const response = await fetchWithSignal('/api/ai/raw', {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -220,18 +182,23 @@ export const askBackend = async ({
       system_prompt: systemPrompt,
       history,
       file_name: fileName,
-      file_text: fileText,
+      file_text: prepareAttachment(fileText, fileName, retrievalQuery || prompt),
       provider: activeProvider,
       model: activeModel,
     }),
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    const is502 = response.status === 502;
-    throw new Error(is502
-      ? 'El servidor de IA no está disponible (502). Groq puede estar saturado. Esperá unos segundos e intentá de nuevo.'
-      : errorText || `Backend /ai/raw devolvio ${response.status}.`);
+    let detail = null;
+    try {
+      const body = await response.json();
+      if (typeof body.detail === 'string') detail = body.detail;
+    } catch {
+      // A platform timeout may return HTML instead of the API response.
+    }
+    const error = new Error(detail || 'El servicio de IA no está disponible. Intenta nuevamente.');
+    error.isAiServiceError = true;
+    throw error;
   }
 
   const data = await response.json();
@@ -330,7 +297,13 @@ export const cleanAssistantText = (text = '') => {
   return cleaned;
 };
 
-const buildCaseContext = ({ caseData, documents, notes, importantDates, officialReferences }) => ({
+const buildCaseContext = ({ caseData, documents, notes, importantDates, officialReferences, query }) => {
+  const docs = documents || [];
+  const totalChars = docs.reduce((total, doc) => total + String(doc.content || doc.excerpt || '').length, 0);
+  const fragments = totalChars > 4800
+    ? retrieveDocumentFragments(docs.map((doc) => ({ name: doc.name, extractedText: doc.content || doc.excerpt })), query, 4800)
+    : null;
+  return ({
   expediente: {
     id: caseData.id,
     cliente: caseData.clientName,
@@ -343,14 +316,14 @@ const buildCaseContext = ({ caseData, documents, notes, importantDates, official
     resumen: caseData.summary || 'Sin resumen registrado.',
     ultimaActualizacion: caseData.lastUpdate,
   },
-  documentos: documents.map((doc) => ({
+  documentos: docs.map((doc, index) => ({
     nombre: doc.name,
     fecha: doc.date,
     tipo: doc.type,
     tamano: doc.size,
-    extracto: doc.excerpt,
-    contenido: doc.content,
+    contenido: fragments ? fragments.filter((part) => part.docIndex === index).map((part) => part.content).join('\n\n') || undefined : doc.content || doc.excerpt,
   })),
+  alcanceDocumental: fragments ? 'Solo se incluyen fragmentos relacionados. No afirmes haber revisado todos los documentos íntegramente.' : undefined,
   notas: notes.map((note) => ({
     texto: note.text,
     autor: note.author,
@@ -372,7 +345,8 @@ const buildCaseContext = ({ caseData, documents, notes, importantDates, official
     impacto: item.impact,
     url: item.url,
   })),
-});
+  });
+};
 
 const buildPrompt = (question, context) => `
 CONTEXTO DEL EXPEDIENTE:
@@ -393,17 +367,23 @@ export const askGeminiAboutCase = async ({
   officialReferences,
   systemPrompt = null,
   history = null,
+  retrievalQuery = null,
+  fileName = null,
+  fileText = null,
 }) => {
   if (!isGeminiConfigured) {
     throw new Error('Gemini no esta configurado (Supabase no disponible).');
   }
-  const context = buildCaseContext({ caseData, documents, notes, importantDates, officialReferences });
+  const context = buildCaseContext({ caseData, documents, notes, importantDates, officialReferences, query: retrievalQuery || question });
   const text = await askBackend({
     prompt: buildPrompt(question, context),
     temperature: 0.1,
     maxOutputTokens: 3000,
     systemPrompt: systemPrompt || SYSTEM_PROMPT_LEGAL_PERU,
     history,
+    retrievalQuery,
+    fileName,
+    fileText,
   });
   return cleanAssistantText(text);
 };

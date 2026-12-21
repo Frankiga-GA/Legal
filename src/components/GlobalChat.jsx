@@ -133,11 +133,11 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
   const [previewDoc, setPreviewDoc] = useState(null);
 
   const [selectedProvider, setSelectedProvider] = useState(() => {
-    return (typeof window !== 'undefined' ? localStorage.getItem('lusti-ai-provider') : null) || 'groq';
+    const saved = typeof window !== 'undefined' ? localStorage.getItem('lusti-ai-provider') : null;
+    return ['groq', 'deepseek-flash', 'deepseek-pro'].includes(saved) ? saved : 'groq';
   });
 
   const getModelForProvider = (providerId) => {
-    if (providerId === 'bluesminds') return 'nvidia/nemotron-3-ultra-550b-a55b';
     if (providerId === 'deepseek-flash') return 'deepseek-flash';
     if (providerId === 'deepseek-pro') return 'deepseek-v4-pro';
     return 'openai/gpt-oss-120b';
@@ -365,7 +365,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
       const baseSystemPrompt = activeAssistant?.systemPrompt || SYSTEM_PROMPT_LEGAL_PERU;
 
       // Inyección de doctrina / conocimiento base del agente
-      const { contextPrompt, sources: agentDocSources } = buildKnowledgeContext(activeAssistant?.id || null);
+      const { contextPrompt, sources: agentDocSources } = buildKnowledgeContext(activeAssistant?.id || null, question);
       const systemPrompt = contextPrompt
         ? `${baseSystemPrompt}\n\n${contextPrompt}`
         : baseSystemPrompt;
@@ -376,8 +376,9 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
 
       const raw = await askBackend({
         prompt: enrichedPrompt,
+        retrievalQuery: question,
         temperature: 0.15,
-        maxOutputTokens: 8192,
+        maxOutputTokens: 3072,
         systemPrompt,
         history,
         fileName: fileContext?.fileName || lastFileRef.current?.fileName || null,
@@ -503,7 +504,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
 
     try {
       const baseSystemPrompt = activeAssistant?.systemPrompt || SYSTEM_PROMPT_LEGAL_PERU;
-      const { contextPrompt, sources: agentDocSources } = buildKnowledgeContext(activeAssistant?.id || null);
+      const { contextPrompt, sources: agentDocSources } = buildKnowledgeContext(activeAssistant?.id || null, newText);
       const systemPrompt = contextPrompt
         ? `${baseSystemPrompt}\n\n${contextPrompt}`
         : baseSystemPrompt;
@@ -513,8 +514,9 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
       const enrichedPrompt = legalContext ? `${legalContext}\n\nPregunta del usuario:\n${newText}` : newText;
       const raw = await askBackend({
         prompt: enrichedPrompt,
+        retrievalQuery: newText,
         temperature: 0.15,
-        maxOutputTokens: 8192,
+        maxOutputTokens: 3072,
         systemPrompt,
         history,
         fileName: hasAttachment ? fileName : lastFileRef.current?.fileName || null,
@@ -1282,13 +1284,8 @@ const ModelSelectorMenu = ({ selectedProvider, onSelectProvider, userId, userEma
   const models = [
     {
       id: 'groq',
-      name: 'Gratis bajo',
+      name: 'Gratis',
       desc: 'Respuestas rápidas para redacción y consultas ágiles',
-    },
-    {
-      id: 'bluesminds',
-      name: 'Gratis medio',
-      desc: 'Análisis profundo para expedientes y doctrina extensa',
     },
     {
       id: 'deepseek-flash',

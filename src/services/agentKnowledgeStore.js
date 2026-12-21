@@ -8,16 +8,47 @@
 // =============================================================================
 
 import { isSupabaseConfigured, supabase } from '../utils/supabase';
+import { formatFragments, retrieveDocumentFragments } from './documentRetrieval';
 
 const STORAGE_BUCKET = 'case-documents';
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL || 'https://hpxtnzcnvtqinchqarms.supabase.co').replace(/\/+$/, '');
 const BACKEND_URL = '/api';
 
 const STORAGE_PREFIX = 'lusti_agent_docs_';
+const documentCache = new Map();
+
+const knowledgeHeaders = async () => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (supabase) {
+    const { data } = await supabase.auth.getSession();
+    if (data?.session?.access_token) headers.Authorization = `Bearer ${data.session.access_token}`;
+  }
+  return headers;
+};
+
+const saveKnowledgeItem = async (assistantId, document) => {
+  const aid = assistantId == null || assistantId === '' ? 'general' : String(assistantId);
+  const response = await fetch(`${BACKEND_URL}/system/knowledge-items/${encodeURIComponent(aid)}/${encodeURIComponent(document.id)}`, {
+    method: 'POST', headers: await knowledgeHeaders(), body: JSON.stringify({ document }),
+  });
+  if (!response.ok) throw new Error('No se pudo guardar el documento en Supabase.');
+};
 
 const getKey = (assistantId) => {
   const aid = assistantId == null || assistantId === '' ? 'general' : String(assistantId);
   return `${STORAGE_PREFIX}${aid}`;
+};
+
+const storeLocalDocuments = (assistantId, docs) => {
+  const key = getKey(assistantId);
+  documentCache.set(key, docs);
+  try {
+    localStorage.setItem(key, JSON.stringify(docs));
+  } catch {
+    // Large libraries may exceed browser storage. Supabase remains the source of truth.
+    try { localStorage.removeItem(key); } catch {}
+  }
+  window.dispatchEvent(new CustomEvent('lusti-agent-docs-updated', { detail: { assistantId } }));
 };
 
 /**
@@ -90,11 +121,36 @@ export const fetchKnowledgeFromSupabase = async (assistantId) => {
     } catch {}
   }
 
+  // New documents are stored separately. Legacy libraries remain readable.
+  try {
+    const headers = await knowledgeHeaders();
+    const base = `${BACKEND_URL}/system/knowledge-items/${encodeURIComponent(aid)}`;
+    const response = await fetch(base, { headers, cache: 'no-store' });
+    if (!response.ok) throw new Error('No se pudo listar la biblioteca.');
+    const { ids } = await response.json();
+    if (!Array.isArray(ids)) throw new Error('Biblioteca no válida.');
+    const items = [];
+    for (let i = 0; i < ids.length; i += 6) {
+      const batch = await Promise.all(ids.slice(i, i + 6).map(async (id) => {
+        const item = await fetch(`${base}/${encodeURIComponent(id)}`, { headers, cache: 'no-store' });
+        if (!item.ok) throw new Error('No se pudo leer un documento base.');
+        return (await item.json()).document;
+      }));
+      items.push(...batch);
+    }
+    const merged = new Map((remoteDocs || []).map((doc) => [doc.id, doc]));
+    for (const item of items) {
+      if (item.deleted) merged.delete(item.id);
+      else merged.set(item.id, item);
+    }
+    remoteDocs = [...merged.values()];
+  } catch (error) {
+    console.warn('No se pudo sincronizar la biblioteca de documentos.', error?.message);
+    return listKnowledgeDocuments(assistantId);
+  }
+
   if (remoteDocs) {
-    try {
-      localStorage.setItem(getKey(assistantId), JSON.stringify(remoteDocs));
-      window.dispatchEvent(new CustomEvent('lusti-agent-docs-updated', { detail: { assistantId } }));
-    } catch {}
+    storeLocalDocuments(assistantId, remoteDocs);
     return remoteDocs;
   }
 
@@ -107,8 +163,12 @@ export const fetchKnowledgeFromSupabase = async (assistantId) => {
 export const listKnowledgeDocuments = (assistantId) => {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(getKey(assistantId));
-    return raw ? JSON.parse(raw) : [];
+    const key = getKey(assistantId);
+    if (documentCache.has(key)) return documentCache.get(key);
+    const raw = localStorage.getItem(key);
+    const docs = raw ? JSON.parse(raw) : [];
+    documentCache.set(key, docs);
+    return docs;
   } catch (err) {
     console.error('Error al leer documentos base del agente:', err);
     return [];
@@ -132,18 +192,8 @@ export const addKnowledgeDocument = async (assistantId, { name, size, type, extr
   };
 
   const updated = [newDoc, ...docs];
-  try {
-    localStorage.setItem(getKey(assistantId), JSON.stringify(updated));
-    window.dispatchEvent(new CustomEvent('lusti-agent-docs-updated', { detail: { assistantId } }));
-  } catch (err) {
-    console.warn('Alerta de almacenamiento local para documentos del agente:', err);
-  }
-
-  // Sincronizar en Supabase Cloud
-  const ok = await saveKnowledgeToSupabase(assistantId, updated);
-  if (!ok) {
-    throw new Error('No se pudo guardar el documento en la base de datos de Supabase.');
-  }
+  await saveKnowledgeItem(assistantId, newDoc);
+  storeLocalDocuments(assistantId, updated);
   return newDoc;
 };
 
@@ -155,17 +205,10 @@ export const toggleKnowledgeDocument = async (assistantId, docId, active) => {
   const updated = docs.map((doc) =>
     doc.id === docId ? { ...doc, active: active !== undefined ? active : !doc.active } : doc
   );
-  try {
-    localStorage.setItem(getKey(assistantId), JSON.stringify(updated));
-    window.dispatchEvent(new CustomEvent('lusti-agent-docs-updated', { detail: { assistantId } }));
-  } catch (err) {
-    console.error(err);
-  }
-
-  const ok = await saveKnowledgeToSupabase(assistantId, updated);
-  if (!ok) {
-    throw new Error('No se pudo actualizar el documento en Supabase.');
-  }
+  const changed = updated.find((doc) => doc.id === docId);
+  if (!changed) throw new Error('Documento no encontrado.');
+  await saveKnowledgeItem(assistantId, changed);
+  storeLocalDocuments(assistantId, updated);
   return updated;
 };
 
@@ -175,17 +218,8 @@ export const toggleKnowledgeDocument = async (assistantId, docId, active) => {
 export const deleteKnowledgeDocument = async (assistantId, docId) => {
   const docs = listKnowledgeDocuments(assistantId);
   const updated = docs.filter((doc) => doc.id !== docId);
-  try {
-    localStorage.setItem(getKey(assistantId), JSON.stringify(updated));
-    window.dispatchEvent(new CustomEvent('lusti-agent-docs-updated', { detail: { assistantId } }));
-  } catch (err) {
-    console.error(err);
-  }
-
-  const ok = await saveKnowledgeToSupabase(assistantId, updated);
-  if (!ok) {
-    throw new Error('No se pudo eliminar el documento en Supabase.');
-  }
+  await saveKnowledgeItem(assistantId, { id: docId, deleted: true });
+  storeLocalDocuments(assistantId, updated);
   return updated;
 };
 
@@ -193,25 +227,17 @@ export const deleteKnowledgeDocument = async (assistantId, docId) => {
  * Construye el bloque de contexto doctrinal para inyectar en el prompt de la IA.
  * Filtra solo los documentos activos y respeta un límite de caracteres.
  */
-export const buildKnowledgeContext = (assistantId, maxChars = 500000) => {
+export const buildKnowledgeContext = (assistantId, query, maxChars = 4800) => {
   const docs = listKnowledgeDocuments(assistantId).filter((doc) => doc.active !== false);
   if (!docs.length) {
     return { contextPrompt: '', sources: [], activeCount: 0 };
   }
 
-  const sources = docs.map((d) => d.name);
-  const budgetPerDoc = Math.floor(maxChars / docs.length);
-
-  const formattedSnippets = docs.map((doc, idx) => {
-    const textSnippet = doc.extractedText.slice(0, Math.max(budgetPerDoc, 4000));
-    return `--- DOCUMENTO DOCTRINAL BASE [${idx + 1}]: "${doc.name}" ---\n${textSnippet}\n[FIN DE ${doc.name}]`;
-  }).join('\n\n');
-
-  const contextPrompt = `\n\n[BASE DE CONOCIMIENTO Y DOCTRINA PERMANENTE DEL AGENTE]\n` +
-    `Como agente legal especializado, cuentas con los siguientes documentos base de consulta obligatoria provistos por tu estudio.\n` +
-    `Utiliza sus criterios, cláusulas, directivas y fundamentos jurídicos de forma prioritaria para formular tus análisis, recomendaciones y redacciones:\n\n` +
-    formattedSnippets +
-    `\n\n[FIN DE BASE DE CONOCIMIENTO. Cita estos documentos cuando utilices sus cláusulas o fundamentos.]\n\n`;
+  const fragments = retrieveDocumentFragments(docs, query, maxChars);
+  const sources = [...new Set(fragments.map((fragment) => fragment.name))];
+  const contextPrompt = fragments.length
+    ? `\n\nFragmentos de la base del agente relacionados con la consulta. Cita la fuente cuando la uses. Son extractos parciales, no una revisión íntegra.\n\n${formatFragments(fragments)}\n\n`
+    : '\n\nNo se encontraron fragmentos de la base del agente para esta consulta. No atribuyas conclusiones a esa base.\n\n';
 
   return { contextPrompt, sources, activeCount: docs.length };
 };

@@ -24,8 +24,7 @@ export const SYSTEM_MODULES = [
 ];
 
 export const SYSTEM_AI_MODELS = [
-  { id: 'groq', name: 'Gratis bajo', provider: 'Groq', desc: 'Respuestas rápidas para redacción y consultas ágiles' },
-  { id: 'bluesminds', name: 'Gratis medio', provider: 'Bluesminds', desc: 'Análisis profundo para expedientes y doctrina extensa' },
+  { id: 'groq', name: 'Gratis', provider: 'Groq', desc: 'Respuestas rápidas para redacción y consultas ágiles' },
   { id: 'deepseek-flash', name: 'Pago medio', provider: 'DeepSeek', desc: 'Alta velocidad y precisión con ventana de 1M de tokens' },
   { id: 'deepseek-pro', name: 'Pago avanzado', provider: 'DeepSeek', desc: 'Máxima capacidad de razonamiento legal y análisis complejo' },
 ];
@@ -212,7 +211,7 @@ export const DEFAULT_PLANS = [
     maxCases: 10,
     modules: ['dashboard', 'library', 'ai-chat', 'elperuano'],
     allowedAgents: ['civis', 'penalis', 'laboris'],
-    allowedModels: ['groq', 'bluesminds'],
+    allowedModels: ['groq'],
     isPopular: false,
     active: true,
   },
@@ -228,7 +227,7 @@ export const DEFAULT_PLANS = [
       'civis', 'penalis', 'laboris', 'familia', 'constitutio',
       'adminis', 'tributum', 'procesalis', 'redactor-forense'
     ],
-    allowedModels: ['groq', 'bluesminds', 'deepseek-flash'],
+    allowedModels: ['groq', 'deepseek-flash'],
     isPopular: true,
     active: true,
   },
@@ -245,7 +244,7 @@ export const DEFAULT_PLANS = [
       'adminis', 'tributum', 'corporatio', 'procesalis', 'redactor-forense',
       'indecopi', 'contrata-peru', 'registral', 'auditor', 'compliance'
     ],
-    allowedModels: ['groq', 'bluesminds', 'deepseek-flash', 'deepseek-pro'],
+    allowedModels: ['groq', 'deepseek-flash', 'deepseek-pro'],
     isPopular: false,
     active: true,
   },
