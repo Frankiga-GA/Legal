@@ -50,7 +50,7 @@ import {
   clearActiveAssistant,
 } from '../services/aiBridge';
 import { isGeminiConfigured, askBackend, abortActiveRequest, SYSTEM_PROMPT_LEGAL_PERU, cleanAssistantText } from '../services/geminiService';
-import { searchLegalContext } from '../services/ragService';
+import { isSimpleGreeting, searchLegalContext } from '../services/ragService';
 import {
   loadGlobalChats,
   saveGlobalChat,
@@ -78,7 +78,7 @@ import { friendlyError } from '../utils/errors';
 import { safeUUID } from '../utils/uuid';
 import { extractImageFromClipboard } from '../utils/clipboard';
 
-const HISTORY_LIMIT = 100;
+const HISTORY_LIMIT = 8;
 const ACCEPTED_TYPES = '.pdf,.docx,.doc,.txt,.md,.rtf,.jpg,.jpeg,.png,.webp';
 
 const QUICK_ACTIONS = [
@@ -365,7 +365,10 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
       const baseSystemPrompt = activeAssistant?.systemPrompt || SYSTEM_PROMPT_LEGAL_PERU;
 
       // Inyección de doctrina / conocimiento base del agente
-      const { contextPrompt, sources: agentDocSources } = buildKnowledgeContext(activeAssistant?.id || null, question);
+      const greeting = isSimpleGreeting(question) && !fileContext;
+      const { contextPrompt, sources: agentDocSources } = greeting
+        ? { contextPrompt: '', sources: [] }
+        : buildKnowledgeContext(activeAssistant?.id || null, question);
       const systemPrompt = contextPrompt
         ? `${baseSystemPrompt}\n\n${contextPrompt}`
         : baseSystemPrompt;
@@ -381,8 +384,8 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
         maxOutputTokens: 3072,
         systemPrompt,
         history,
-        fileName: fileContext?.fileName || lastFileRef.current?.fileName || null,
-        fileText: fileContext?.fileText || lastFileRef.current?.fileText || null,
+        fileName: fileContext?.fileName || (!greeting ? lastFileRef.current?.fileName : null) || null,
+        fileText: fileContext?.fileText || (!greeting ? lastFileRef.current?.fileText : null) || null,
         provider: selectedProvider,
         model: getModelForProvider(selectedProvider),
       });
@@ -504,7 +507,10 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
 
     try {
       const baseSystemPrompt = activeAssistant?.systemPrompt || SYSTEM_PROMPT_LEGAL_PERU;
-      const { contextPrompt, sources: agentDocSources } = buildKnowledgeContext(activeAssistant?.id || null, newText);
+      const greeting = isSimpleGreeting(newText) && !hasAttachment;
+      const { contextPrompt, sources: agentDocSources } = greeting
+        ? { contextPrompt: '', sources: [] }
+        : buildKnowledgeContext(activeAssistant?.id || null, newText);
       const systemPrompt = contextPrompt
         ? `${baseSystemPrompt}\n\n${contextPrompt}`
         : baseSystemPrompt;
@@ -519,7 +525,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
         maxOutputTokens: 3072,
         systemPrompt,
         history,
-        fileName: hasAttachment ? fileName : lastFileRef.current?.fileName || null,
+        fileName: hasAttachment ? fileName : (!greeting ? lastFileRef.current?.fileName : null) || null,
         fileText: hasAttachment ? lastFileRef.current?.fileText || null : null,
         provider: selectedProvider,
         model: getModelForProvider(selectedProvider),

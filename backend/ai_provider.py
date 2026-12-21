@@ -8,6 +8,19 @@ from fastapi import HTTPException
 from ai_budget import reserve_budget, settle_budget
 
 
+def _estimated_tokens(messages: list[dict[str, str]]) -> int:
+    return sum(len(message["content"].encode("utf-8")) // 3 + 12 for message in messages)
+
+
+def _fit_groq_history(messages: list[dict[str, str]], input_limit: int) -> None:
+    # Preserve the system instructions and current question. Drop oldest turns first.
+    while _estimated_tokens(messages) > input_limit and len(messages) > 1:
+        first_history = 1 if messages[0]["role"] == "system" else 0
+        if first_history >= len(messages) - 1:
+            break
+        messages.pop(first_history)
+
+
 async def ask_selected_provider(
     prompt_text: str, *, temperature: float, max_output_tokens: int,
     response_json: bool, system_prompt: str | None, history: list[dict[str, str]] | None,
@@ -53,11 +66,10 @@ async def ask_selected_provider(
 
     target_max_tokens = min(max_output_tokens, output_limit, 3072)
     if selected == "groq":
-        # Estimate conservatively. Do not silently omit parts of legal documents.
-        estimated_input = sum(len(m["content"].encode("utf-8")) // 3 + 12 for m in messages)
         target_max_tokens = min(target_max_tokens, 1536)
-        if estimated_input + target_max_tokens > 7000:
-            raise HTTPException(status_code=413, detail="La consulta es demasiado grande para Groq. Divide el documento o reduce el historial.")
+        _fit_groq_history(messages, 7000 - target_max_tokens)
+        if _estimated_tokens(messages) + target_max_tokens > 7000:
+            raise HTTPException(status_code=413, detail="Las instrucciones o el documento exceden el espacio disponible para Groq. Reduce el contexto o divide el documento.")
     elif selected.startswith("deepseek"):
         estimated_input = sum(len(m["content"].encode("utf-8")) // 3 + 12 for m in messages)
         if estimated_input > 12000:

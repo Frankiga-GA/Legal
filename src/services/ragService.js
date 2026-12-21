@@ -1,5 +1,7 @@
 import { fetchOfficialRegistryItems } from './officialRegistryService';
 
+export const isSimpleGreeting = (text = '') => /^(hola|hey|buenos días|buenas tardes|buenas noches)(?:\s+bro)?(?:[,! .]*(?:me llamo|soy)\s+[\p{L} ]+)?[! .]*$/iu.test(text.trim());
+
 const SKIP_PATTERNS = [
   /^(hola|buenos|gracias|chau|adios|hey|ok|si|no|dale|listo)$/i,
   /^(quien|como te llamas|que eres|que puedes hacer)/i,
@@ -8,6 +10,7 @@ const SKIP_PATTERNS = [
 export const searchLegalContext = async (question) => {
   const trimmed = question?.trim();
   if (!trimmed || trimmed.length < 10) return null;
+  if (isSimpleGreeting(trimmed)) return null;
   if (SKIP_PATTERNS.some((p) => p.test(trimmed))) return null;
 
   try {
