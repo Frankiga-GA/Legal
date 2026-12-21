@@ -369,9 +369,9 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
       const { contextPrompt, sources: agentDocSources } = greeting
         ? { contextPrompt: '', sources: [] }
         : buildKnowledgeContext(activeAssistant?.id || null, question);
-      const systemPrompt = contextPrompt
-        ? `${baseSystemPrompt}\n\n${contextPrompt}`
-        : baseSystemPrompt;
+      const systemPrompt = greeting
+        ? `Eres ${activeAssistant?.name || 'LUSTI'}. Responde al saludo de forma natural y breve en español.`
+        : contextPrompt ? `${baseSystemPrompt}\n\n${contextPrompt}` : baseSystemPrompt;
 
       // Enriquecimiento con El Peruano si aplica
       const legalContext = await searchLegalContext(question);
@@ -384,8 +384,8 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
         maxOutputTokens: 3072,
         systemPrompt,
         history,
-        fileName: fileContext?.fileName || (!greeting ? lastFileRef.current?.fileName : null) || null,
-        fileText: fileContext?.fileText || (!greeting ? lastFileRef.current?.fileText : null) || null,
+        fileName: fileContext?.fileName || null,
+        fileText: fileContext?.fileText || null,
         provider: selectedProvider,
         model: getModelForProvider(selectedProvider),
       });
@@ -511,9 +511,9 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
       const { contextPrompt, sources: agentDocSources } = greeting
         ? { contextPrompt: '', sources: [] }
         : buildKnowledgeContext(activeAssistant?.id || null, newText);
-      const systemPrompt = contextPrompt
-        ? `${baseSystemPrompt}\n\n${contextPrompt}`
-        : baseSystemPrompt;
+      const systemPrompt = greeting
+        ? `Eres ${activeAssistant?.name || 'LUSTI'}. Responde al saludo de forma natural y breve en español.`
+        : contextPrompt ? `${baseSystemPrompt}\n\n${contextPrompt}` : baseSystemPrompt;
 
       const history = messages.slice(0, index).slice(-HISTORY_LIMIT);
       const legalContext = await searchLegalContext(newText);
@@ -525,8 +525,8 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
         maxOutputTokens: 3072,
         systemPrompt,
         history,
-        fileName: hasAttachment ? fileName : (!greeting ? lastFileRef.current?.fileName : null) || null,
-        fileText: hasAttachment ? lastFileRef.current?.fileText || null : null,
+        fileName: hasAttachment ? fileName : null,
+        fileText: hasAttachment && lastFileRef.current?.fileName === fileName ? lastFileRef.current.fileText : null,
         provider: selectedProvider,
         model: getModelForProvider(selectedProvider),
       });

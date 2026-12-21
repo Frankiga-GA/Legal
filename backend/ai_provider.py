@@ -68,8 +68,18 @@ async def ask_selected_provider(
     if selected == "groq":
         target_max_tokens = min(target_max_tokens, 1536)
         _fit_groq_history(messages, 7000 - target_max_tokens)
+        # Reserve less output space when the current input needs more room.
+        available = 7000 - _estimated_tokens(messages)
+        if available >= 256:
+            target_max_tokens = min(target_max_tokens, available)
         if _estimated_tokens(messages) + target_max_tokens > 7000:
-            raise HTTPException(status_code=413, detail="Las instrucciones o el documento exceden el espacio disponible para Groq. Reduce el contexto o divide el documento.")
+            instructions = len((system_prompt or "").encode("utf-8"))
+            question = len(prompt_text.encode("utf-8"))
+            raise HTTPException(status_code=413, detail=(
+                f"El contexto de Groq es demasiado largo. Instrucciones: {instructions} bytes, "
+                f"consulta y adjunto: {question} bytes. Reduce las instrucciones del asistente "
+                "o divide el documento."
+            ))
     elif selected.startswith("deepseek"):
         estimated_input = sum(len(m["content"].encode("utf-8")) // 3 + 12 for m in messages)
         if estimated_input > 12000:
