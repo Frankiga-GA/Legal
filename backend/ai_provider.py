@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx
 from fastapi import HTTPException
-from deepseek_budget import reserve_budget, settle_budget
+from ai_budget import reserve_budget, settle_budget
 
 
 async def ask_selected_provider(
@@ -70,7 +70,7 @@ async def ask_selected_provider(
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     reservation = None
     if selected.startswith("deepseek"):
-        reservation = await reserve_budget(current_model, messages, target_max_tokens)
+        reservation = await reserve_budget("deepseek", current_model, messages, target_max_tokens)
     try:
         async with httpx.AsyncClient(timeout=45) as client:
             response = await client.post(url, json=payload, headers=headers)
@@ -97,7 +97,7 @@ async def ask_selected_provider(
     try:
         data = response.json()
         if reservation and isinstance(data.get("usage"), dict):
-            await settle_budget(reservation, current_model, data["usage"])
+            await settle_budget(reservation, data["usage"])
         choices = data.get("choices") or []
         message = (choices[0].get("message") or {}) if choices else {}
         text = (message.get("content") or "").strip()
