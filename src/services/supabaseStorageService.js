@@ -1,4 +1,5 @@
 import { isSupabaseConfigured, supabase } from '../utils/supabase';
+import { safeUUID } from '../utils/uuid';
 
 const BUCKET_NAME = 'case-documents';
 
@@ -15,16 +16,16 @@ export const uploadFileToStorage = async (file, caseId) => {
 
   try {
     // Para evitar conflictos de nombres de archivos, agregamos un UUID o timestamp al principio
-    const fileExtension = file.name.split('.').pop();
-    const safeFileName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-    const uniqueFileName = `${crypto.randomUUID()}-${safeFileName}`;
+    const rawName = typeof file?.name === 'string' && file.name ? file.name : `doc_${Date.now()}.webp`;
+    const safeFileName = rawName.replace(/[^a-zA-Z0-9.-]/g, '_');
+    const uniqueFileName = `${safeUUID()}-${safeFileName}`;
     const filePath = `${caseId}/${uniqueFileName}`;
 
     const { data, error } = await supabase.storage
       .from(BUCKET_NAME)
       .upload(filePath, file, {
-        cacheControl: '3600',
-        upsert: false,
+        cacheControl: '31536000',
+        upsert: true,
       });
 
     if (error) {

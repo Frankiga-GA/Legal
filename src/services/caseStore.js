@@ -52,13 +52,14 @@ export const updateCaseAsync = async (cases, caseId, changes) => {
   const updatedCase = nextCases.find((c) => c.id === newId);
   if (!updatedCase) return { cases: nextCases, updatedCase: null, error: null };
   
-  // Actualizamos la fila directamente en Supabase mediante el ID antiguo (caseId)
-  const { error } = await updateSupabaseCase(caseId, updatedCase);
+  const { data: updatedFromDb, error } = await updateSupabaseCase(caseId, updatedCase);
   if (error) {
-    // Si falla en la nube, revertimos a la versión original para no engañar al usuario
+    // Si falla en la nube o falta permiso, revertimos a la versión original
     return { cases, updatedCase: null, error };
   }
-  return { cases: nextCases, updatedCase, error: null };
+  const finalCase = updatedFromDb ? normalizeCase({ ...updatedCase, ...updatedFromDb }) : updatedCase;
+  const syncedCases = nextCases.map((c) => (c.id === newId ? finalCase : c));
+  return { cases: syncedCases, updatedCase: finalCase, error: null };
 };
 
 export const deleteCaseAsync = async (cases, caseId) => {

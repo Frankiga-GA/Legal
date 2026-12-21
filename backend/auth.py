@@ -198,3 +198,17 @@ def current_user(authorization: Optional[str] = Header(default=None)) -> Current
     token = _extract_bearer(authorization)
     claims = verify_token(token)
     return user_from_claims(claims)
+
+
+def optional_user(authorization: Optional[str] = Header(default=None)) -> Optional[CurrentUser]:
+    """Dependencia opcional: si hay token valido devuelve CurrentUser, si no devuelve None sin lanzar 401."""
+    if not authorization:
+        return None
+    try:
+        token = _extract_bearer(authorization)
+        claims = verify_token(token)
+        return user_from_claims(claims)
+    except Exception as e:
+        print(f"Token opcional no validado: {e}")
+        return None
+

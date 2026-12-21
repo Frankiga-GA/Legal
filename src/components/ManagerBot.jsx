@@ -22,12 +22,17 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Upload,
   X,
+  Folder,
+  Lock,
+  ShieldCheck,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { generateMagicPrompt } from '../services/geminiService';
 import { getStoredDriveToken, listDriveFolders, listDriveChildren, downloadDriveFileAsFile, DRIVE_TEXT_MIME_TYPES } from '../services/googleDriveService';
 import { uploadDocumentToBackend } from '../services/documentBackendService';
+import { loadBaseAgents, getUserPlan, isAgentAllowed, syncSubscriptionFromSupabase } from '../services/subscriptionStore';
 import {
   PROMPT_CATEGORIES,
   copyPromptToClipboard,
@@ -39,6 +44,7 @@ import {
   listSavedPrompts,
   updateAssistant,
   updateSavedPrompt,
+  uploadAssistantAvatar,
 } from '../services/personalizationStore';
 
 const SPECIALTY_OPTIONS = [
@@ -77,6 +83,7 @@ const emptyAssistant = {
   description: '',
   systemPrompt: '',
   specialty: 'General',
+  avatarUrl: '',
 };
 
 const emptyPrompt = {
@@ -176,11 +183,10 @@ const CustomSelect = ({ value, onChange, options, placeholder = 'Seleccionar...'
         onClick={() => setOpen((prev) => !prev)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className={`flex w-full items-center justify-between gap-3 rounded-xl border bg-white/[0.02] px-4 py-3 text-left text-sm transition-colors ${
-          open
+        className={`flex w-full items-center justify-between gap-3 rounded-xl border bg-white/[0.02] px-4 py-3 text-left text-sm transition-colors ${open
             ? 'border-brand-gold/40 text-brand-ivory'
             : 'border-white/[0.08] text-brand-ivory hover:border-white/[0.15]'
-        }`}
+          }`}
       >
         <span className={current ? 'text-brand-ivory' : 'text-brand-accent/40'}>
           {current ? current.label : placeholder}
@@ -204,11 +210,10 @@ const CustomSelect = ({ value, onChange, options, placeholder = 'Seleccionar...'
                       setOpen(false);
                     }}
                     onMouseEnter={() => setHighlighted(index)}
-                    className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors ${
-                      isHighlighted
+                    className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors ${isHighlighted
                         ? 'bg-brand-gold/10 text-brand-ivory'
                         : 'text-brand-accent hover:bg-white/[0.04] hover:text-brand-ivory'
-                    }`}
+                      }`}
                   >
                     <span className="font-light">{opt.label}</span>
                     {isSelected ? <Check className="h-4 w-4 text-brand-gold" /> : null}
@@ -223,10 +228,12 @@ const CustomSelect = ({ value, onChange, options, placeholder = 'Seleccionar...'
   );
 };
 
-const ManagerBot = ({ onUseInChat }) => {
+const ManagerBot = ({ onUseInChat, userId, userEmail }) => {
   const [activeTab, setActiveTab] = useState('assistants');
   const [assistants, setAssistants] = useState([]);
   const [prompts, setPrompts] = useState([]);
+  const [baseAgents, setBaseAgents] = useState(() => loadBaseAgents().filter((a) => a.active));
+  const [userPlan, setUserPlan] = useState(() => getUserPlan(userId, userEmail));
   const [searchTerm, setSearchTerm] = useState('');
   const [editingAssistant, setEditingAssistant] = useState(null);
   const [editingPrompt, setEditingPrompt] = useState(null);
@@ -247,19 +254,51 @@ const ManagerBot = ({ onUseInChat }) => {
       const [a, p] = await Promise.all([listAssistants(), listSavedPrompts()]);
       setAssistants(a);
       setPrompts(p);
+      setBaseAgents(loadBaseAgents().filter((a) => a.active));
+      setUserPlan(getUserPlan(userId, userEmail));
     } finally {
       setIsLoading(false);
     }
   };
 
   useEffect(() => {
+    syncSubscriptionFromSupabase().catch(() => { });
     refresh();
-  }, []);
+    const handleUpdate = () => {
+      setBaseAgents(loadBaseAgents().filter((a) => a.active));
+      setUserPlan(getUserPlan(userId, userEmail));
+    };
+    window.addEventListener('lusti-base-agents-updated', handleUpdate);
+    window.addEventListener('lusti-plans-updated', handleUpdate);
+    window.addEventListener('lusti-user-plan-changed', handleUpdate);
+    return () => {
+      window.removeEventListener('lusti-base-agents-updated', handleUpdate);
+      window.removeEventListener('lusti-plans-updated', handleUpdate);
+      window.removeEventListener('lusti-user-plan-changed', handleUpdate);
+    };
+  }, [userId, userEmail]);
 
   const flash = (type, text) => {
     setActionMessage({ type, text });
     setTimeout(() => setActionMessage({ type: '', text: '' }), 2500);
   };
+
+  const filteredBaseAgents = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    const list = term
+      ? baseAgents.filter((item) =>
+        [item.name, item.description, item.specialty, item.badge]
+          .filter(Boolean)
+          .some((field) => field.toLowerCase().includes(term))
+      )
+      : baseAgents;
+
+    return [...list].sort((a, b) => {
+      const allowedA = isAgentAllowed(a.id, userPlan) ? 0 : 1;
+      const allowedB = isAgentAllowed(b.id, userPlan) ? 0 : 1;
+      return allowedA - allowedB;
+    });
+  }, [baseAgents, searchTerm, userPlan]);
 
   const filteredAssistants = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
@@ -447,11 +486,10 @@ const ManagerBot = ({ onUseInChat }) => {
                     setActiveTab(tab.id);
                     setSearchTerm('');
                   }}
-                  className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
-                    isActive
+                  className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${isActive
                       ? 'bg-brand-gold/15 text-brand-gold'
                       : 'text-brand-accent hover:bg-white/[0.04] hover:text-brand-ivory'
-                  }`}
+                    }`}
                 >
                   <Icon className="h-4 w-4" />
                   {tab.label}
@@ -514,11 +552,10 @@ const ManagerBot = ({ onUseInChat }) => {
 
         {actionMessage.text ? (
           <div
-            className={`rounded-lg border px-4 py-3 text-sm font-medium ${
-              actionMessage.type === 'ok'
+            className={`rounded-lg border px-4 py-3 text-sm font-medium ${actionMessage.type === 'ok'
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                 : 'border-red-500/30 bg-red-500/10 text-red-300'
-            }`}
+              }`}
           >
             {actionMessage.text}
           </div>
@@ -530,7 +567,9 @@ const ManagerBot = ({ onUseInChat }) => {
           </div>
         ) : activeTab === 'assistants' ? (
           <AssistantsList
+            baseAgents={filteredBaseAgents}
             items={filteredAssistants}
+            userPlan={userPlan}
             onEdit={(item) => {
               setEditingAssistant(item);
               setIsCreatingAssistant(false);
@@ -543,7 +582,13 @@ const ManagerBot = ({ onUseInChat }) => {
                 return;
               }
               const ok = await onUseInChat({
-                assistant: { id: item.id, name: item.name, systemPrompt: item.systemPrompt },
+                assistant: {
+                  id: item.id,
+                  name: item.name,
+                  systemPrompt: item.systemPrompt,
+                  avatarUrl: item.avatarUrl,
+                  specialty: item.specialty,
+                },
               });
               if (ok) flash('ok', `Asistente "${item.name}" activado en el chat.`);
             }}
@@ -637,7 +682,7 @@ const ManagerBot = ({ onUseInChat }) => {
                     if (isFolder) {
                       return (
                         <button key={item.id} onClick={() => openDriveFolder(item)} className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm text-brand-accent hover:bg-white/[0.04]">
-                          <span className="text-base">📁</span>
+                          <Folder className="h-4 w-4 text-brand-gold shrink-0" />
                           <span className="truncate text-left">{item.name}</span>
                         </button>
                       );
@@ -646,11 +691,10 @@ const ManagerBot = ({ onUseInChat }) => {
                       <button
                         key={item.id}
                         onClick={() => setSelectedDriveFile(item)}
-                        className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm transition-colors ${
-                          selectedDriveFile?.id === item.id ? 'bg-brand-gold/10 text-brand-ivory border border-brand-gold/30' : 'text-brand-accent hover:bg-white/[0.04] border border-transparent'
-                        }`}
+                        className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm transition-colors ${selectedDriveFile?.id === item.id ? 'bg-brand-gold/10 text-brand-ivory border border-brand-gold/30' : 'text-brand-accent hover:bg-white/[0.04] border border-transparent'
+                          }`}
                       >
-                        <span className="text-base shrink-0">{item.mimeType === 'application/pdf' ? '📄' : '📝'}</span>
+                        <FileText className="h-4 w-4 text-brand-accent shrink-0" />
                         <span className="truncate text-left">{item.name}</span>
                       </button>
                     );
@@ -673,101 +717,241 @@ const ManagerBot = ({ onUseInChat }) => {
   );
 };
 
-const AssistantsList = ({ items, onEdit, onDelete, onCreate, onUse }) => {
-  if (!items.length) {
-    return (
-      <div className="rounded-2xl border border-dashed border-white/[0.08] bg-white/[0.01] p-12 text-center">
-        <Sparkles className="mx-auto mb-3 h-8 w-8 text-brand-gold/60" />
-        <p className="text-sm font-light text-brand-accent">
-          Aún no tienes asistentes personalizados. Crea uno para que te ayude con especialidades legales específicas.
-        </p>
-        <button
-          type="button"
-          onClick={onCreate}
-          className="mt-4 inline-flex items-center gap-2 rounded-lg border border-brand-gold/30 bg-brand-gold/10 px-4 py-2 text-sm font-semibold text-brand-gold transition-colors hover:bg-brand-gold/20"
-        >
-          <Plus className="h-4 w-4" />
-          Crear el primero
-        </button>
-      </div>
-    );
-  }
+const AssistantsList = ({ baseAgents = [], items = [], userPlan, onEdit, onDelete, onCreate, onUse }) => {
   return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-      {items.map((item) => {
-        const specUi = SPECIALTY_UI[item.specialty] || SPECIALTY_UI.General;
-        const Icon = specUi.icon;
-        
-        return (
-          <article
-            key={item.id}
-            className={`group relative flex flex-col overflow-hidden rounded-2xl border border-white/[0.05] bg-white/[0.015] p-5 transition-all duration-300 ${specUi.border} hover:shadow-lg hover:-translate-y-0.5`}
-          >
-            {/* Fondo gradiente sutil basado en la especialidad */}
-            <div className={`absolute inset-0 bg-gradient-to-br opacity-0 transition-opacity duration-300 group-hover:opacity-100 ${specUi.gradient}`} />
-            
-            <div className="relative flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${specUi.bg} transition-transform duration-300 group-hover:scale-110`}>
-                  <Icon className={`h-5 w-5 ${specUi.color}`} />
-                </div>
-                <div>
-                  <h3 className="truncate text-sm font-semibold text-brand-ivory transition-colors group-hover:text-white">
-                    {item.name}
-                  </h3>
-                  <span className={`mt-1 inline-block rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${specUi.bg} ${specUi.color}`}>
-                    {item.specialty || 'General'}
-                  </span>
-                </div>
-              </div>
+    <div className="space-y-12">
+      {/* SECCIÓN 1: Agentes Base del Sistema (Oficiales de Lusti) */}
+      <section className="space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-gold/15 text-brand-gold border border-brand-gold/30">
+              <ShieldCheck className="h-4 w-4" />
             </div>
-            
-            <p className="relative mt-4 line-clamp-2 text-xs font-light leading-relaxed text-brand-accent/80">
-              {item.description || 'Sin descripcion'}
+            <div>
+              <h2 className="text-base font-bold text-brand-ivory flex items-center gap-2">
+                Agentes Jurídicos Base de Lusti
+                <span className="rounded-full bg-brand-gold/15 px-2 py-0.5 text-[9px] font-bold text-brand-gold border border-brand-gold/30 uppercase tracking-wider">
+                  {userPlan?.name || 'Plan Activo'}
+                </span>
+              </h2>
+              <p className="text-xs text-brand-accent">
+                Especialistas maestros pre-entrenados en derecho peruano y doctrina procesal.
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] text-brand-accent font-medium">
+            {baseAgents.length} especialistas base
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {baseAgents.map((agent) => {
+            const specUi = SPECIALTY_UI[agent.specialty] || SPECIALTY_UI.General;
+            const Icon = specUi.icon;
+            const isAllowed = isAgentAllowed(agent.id, userPlan);
+
+            return (
+              <article
+                key={agent.id}
+                className={`group relative flex flex-col overflow-hidden rounded-2xl border bg-brand-dark transition-all duration-300 ${isAllowed
+                    ? `${specUi.border} hover:shadow-2xl hover:-translate-y-1 border-white/[0.08]`
+                    : 'border-white/[0.04] opacity-75'
+                  }`}
+              >
+                {/* Mitad superior: Avatar / Icono */}
+                <div className="relative w-full h-44 sm:h-48 overflow-hidden bg-white/[0.02] flex items-center justify-center shrink-0">
+                  {agent.avatarUrl ? (
+                    <img
+                      src={agent.avatarUrl}
+                      alt={agent.name}
+                      className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                    />
+                  ) : (
+                    <div className={`flex h-full w-full items-center justify-center ${specUi.bg} transition-transform duration-500 group-hover:scale-105`}>
+                      <Icon className={`h-16 w-16 ${specUi.color} opacity-80`} />
+                    </div>
+                  )}
+
+                  {!isAllowed && (
+                    <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4 text-center">
+                      <div className="rounded-xl bg-brand-black/90 border border-white/[0.1] p-3 shadow-xl max-w-[200px]">
+                        <Lock className="h-5 w-5 text-brand-gold mx-auto mb-1.5" />
+                        <p className="text-[11px] font-bold text-brand-ivory">Plan Superior</p>
+                        <p className="text-[9px] text-brand-accent mt-0.5">No incluido en {userPlan?.name}</p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Mitad inferior: Información */}
+                <div className="relative flex flex-col flex-1 p-4 sm:p-5">
+                  <div className="flex flex-col items-start gap-1.5">
+                    <div className="flex items-center gap-1.5 w-full">
+                      <h3 className="text-base font-serif font-semibold leading-snug text-brand-ivory group-hover:text-brand-gold transition-colors break-words">
+                        {agent.name}
+                      </h3>
+                      <ShieldCheck className="h-3.5 w-3.5 text-brand-gold shrink-0" title="Agente oficial de Lusti" />
+                    </div>
+                    <span className={`inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider border border-current/25 ${specUi.bg} ${specUi.color}`}>
+                      <Icon className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{agent.badge || agent.specialty}</span>
+                    </span>
+                  </div>
+
+                  {agent.description ? (
+                    <p className="mt-2.5 line-clamp-3 text-xs font-light leading-relaxed text-brand-accent">
+                      {agent.description}
+                    </p>
+                  ) : null}
+
+                  <div className="mt-auto pt-4 border-t border-white/[0.06]">
+                    {isAllowed ? (
+                      <button
+                        type="button"
+                        onClick={() => onUse(agent)}
+                        className="w-full rounded-xl bg-brand-gold py-2 px-4 text-xs font-bold text-brand-black transition-all hover:bg-brand-gold/90 shadow-sm active:scale-[0.99] text-center"
+                      >
+                        Usar
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          toast.error(`"${agent.name}" requiere un plan superior. Contacta al administrador para habilitarlo.`);
+                        }}
+                        className="w-full rounded-xl bg-white/[0.04] py-2 px-4 text-xs font-semibold text-brand-accent/60 border border-white/[0.06] hover:bg-white/[0.08] text-center flex items-center justify-center gap-1.5"
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                        Desbloquear en Plan Superior
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* SECCIÓN 2: Mis Asistentes Personalizados */}
+      <section className="space-y-5">
+        <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+          <div>
+            <h2 className="text-base font-bold text-brand-ivory">Mis Asistentes Personalizados</h2>
+            <p className="text-xs text-brand-accent">
+              Asistentes creados por tu estudio para requerimientos internos específicos.
             </p>
-            
-            {item.systemPrompt ? (
-              <details className="relative mt-3 text-[11px] font-light text-brand-accent/70 z-10">
-                <summary className="cursor-pointer text-brand-accent hover:text-brand-ivory transition-colors">
-                  Ver instrucciones
-                </summary>
-                <pre className="mt-2 max-h-32 overflow-y-auto rounded-lg border border-white/[0.05] bg-brand-black/80 p-3 whitespace-pre-wrap text-[11px] text-brand-accent/80 shadow-inner">
-                  {item.systemPrompt}
-                </pre>
-              </details>
-            ) : null}
-            
-            <div className="relative mt-auto flex items-center justify-end gap-2 border-t border-white/[0.05] pt-4 mt-4 z-10">
-              {onUse ? (
-                <button
-                  type="button"
-                  onClick={() => onUse(item)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-brand-gold/30 bg-brand-gold/10 px-2.5 py-1.5 text-xs font-semibold text-brand-gold transition-colors hover:bg-brand-gold/20"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Usar
-                </button>
-              ) : null}
+          </div>
+          <button
+            type="button"
+            onClick={onCreate}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.04] border border-white/[0.08] px-3.5 py-1.5 text-xs font-bold text-brand-ivory hover:bg-white/[0.08] transition-colors"
+          >
+            <Plus className="h-3.5 w-3.5 text-brand-gold" />
+            Nuevo asistente
+          </button>
+        </div>
+
+        {!items.length ? (
+          <div className="rounded-2xl border border-dashed border-white/[0.08] bg-white/[0.01] p-10 text-center">
+            <Sparkles className="mx-auto mb-2.5 h-7 w-7 text-brand-gold/60" />
+            <p className="text-xs font-light text-brand-accent max-w-sm mx-auto">
+              ¿Tienes un estilo o materia propia? Crea un asistente personalizado con tus propias directivas legales.
+            </p>
             <button
               type="button"
-              onClick={() => onEdit(item)}
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-brand-accent transition-colors hover:bg-white/[0.05] hover:text-brand-ivory"
+              onClick={onCreate}
+              className="mt-3.5 inline-flex items-center gap-2 rounded-lg border border-brand-gold/30 bg-brand-gold/10 px-3.5 py-1.5 text-xs font-semibold text-brand-gold transition-colors hover:bg-brand-gold/20"
             >
-              <Edit3 className="h-3.5 w-3.5" />
-              Editar
-            </button>
-            <button
-              type="button"
-              onClick={() => onDelete(item.id)}
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-red-400/80 transition-colors hover:bg-red-500/10 hover:text-red-300"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Eliminar
+              <Plus className="h-3.5 w-3.5" />
+              Crear asistente personalizado
             </button>
           </div>
-        </article>
-      );
-    })}
+        ) : (
+          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {items.map((item) => {
+              const specUi = SPECIALTY_UI[item.specialty] || SPECIALTY_UI.General;
+              const Icon = specUi.icon;
+
+              return (
+                <article
+                  key={item.id}
+                  className={`group relative flex flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-brand-dark transition-all duration-300 ${specUi.border} hover:shadow-2xl hover:-translate-y-1`}
+                >
+                  <div className="relative w-full h-44 sm:h-48 overflow-hidden bg-white/[0.02] flex items-center justify-center shrink-0">
+                    {item.avatarUrl ? (
+                      <img
+                        src={item.avatarUrl}
+                        alt={item.name}
+                        className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                      />
+                    ) : (
+                      <div className={`flex h-full w-full items-center justify-center ${specUi.bg} transition-transform duration-500 group-hover:scale-105`}>
+                        <Icon className={`h-16 w-16 ${specUi.color} opacity-80`} />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="relative flex flex-col flex-1 p-4 sm:p-5">
+                    <div className="flex flex-col items-start gap-1.5">
+                      <h3 className="text-base font-serif font-semibold leading-snug text-brand-ivory group-hover:text-brand-gold transition-colors break-words w-full">
+                        {item.name}
+                      </h3>
+                      <span className={`inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider border border-current/25 ${specUi.bg} ${specUi.color}`}>
+                        <Icon className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{item.specialty || 'General'}</span>
+                      </span>
+                    </div>
+
+                    <p className="mt-2.5 line-clamp-3 text-xs font-light leading-relaxed text-brand-accent">
+                      {item.description || 'Sin descripción'}
+                    </p>
+
+                    <div className="mt-auto pt-3 border-t border-white/[0.06] flex flex-col gap-2">
+                      <div className="flex items-center justify-between">
+                        <button
+                          type="button"
+                          onClick={() => onEdit(item)}
+                          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-brand-accent transition-colors hover:bg-white/[0.05] hover:text-brand-ivory"
+                          title="Editar asistente"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDelete(item.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-red-400/80 transition-colors hover:bg-red-500/10 hover:text-red-300"
+                          title="Eliminar asistente"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Borrar
+                        </button>
+                      </div>
+
+                      {onUse ? (
+                        <button
+                          type="button"
+                          onClick={() => onUse(item)}
+                          className="w-full rounded-xl bg-brand-gold py-2 px-4 text-xs font-bold text-brand-black transition-all hover:opacity-90 shadow-sm active:scale-[0.99] text-center"
+                        >
+                          Usar
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 };
@@ -796,7 +980,7 @@ const PromptsList = ({ items, onEdit, onDelete, onCopy, onCreate, onUse }) => {
       {items.map((item) => (
         <article
           key={item.id}
-          className="group flex flex-col rounded-2xl border border-white/[0.05] bg-white/[0.015] p-5 transition-colors hover:border-brand-gold/30"
+          className="group flex flex-col rounded-2xl border border-white/[0.08] bg-brand-dark p-5 transition-all duration-300 hover:border-brand-gold/30 hover:shadow-lg hover:-translate-y-0.5"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
@@ -857,12 +1041,41 @@ const AssistantForm = ({ initial, editingId, onClose, onSave, prompts }) => {
     description: initial.description || '',
     systemPrompt: initial.systemPrompt || '',
     specialty: initial.specialty || 'General',
+    avatarUrl: initial.avatarUrl || '',
   });
   const [error, setError] = useState('');
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const [showUrlInput, setShowUrlInput] = useState(false);
   const [showPromptPicker, setShowPromptPicker] = useState(false);
   const [showMagicInput, setShowMagicInput] = useState(false);
   const [magicGoal, setMagicGoal] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
+
+  const handleAvatarFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('Por favor selecciona una imagen válida (PNG, JPG, WebP).');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error('La imagen no debe superar los 5MB.');
+      return;
+    }
+    setIsUploadingAvatar(true);
+    const loadingToast = toast.loading('Procesando imagen...');
+    try {
+      const avatarUrl = await uploadAssistantAvatar(file);
+      update('avatarUrl', avatarUrl);
+      toast.dismiss(loadingToast);
+      toast.success('Imagen lista.');
+    } catch (err) {
+      toast.dismiss(loadingToast);
+      toast.error('Error al procesar la imagen: ' + (err?.message || 'Error'));
+    } finally {
+      setIsUploadingAvatar(false);
+    }
+  };
 
   const handleGenerateMagic = async () => {
     if (!magicGoal.trim()) {
@@ -915,6 +1128,79 @@ const AssistantForm = ({ initial, editingId, onClose, onSave, prompts }) => {
             options={SPECIALTY_OPTIONS.map((option) => ({ value: option, label: option }))}
           />
         </FormField>
+        <div className="space-y-2">
+          <span className="text-xs font-semibold uppercase tracking-wider text-brand-accent">
+            Imagen o avatar personalizado
+          </span>
+          <div className="flex items-center gap-4 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+            <div className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-white/[0.1] bg-white/[0.03] shadow-md">
+              {form.avatarUrl ? (
+                <img
+                  src={form.avatarUrl}
+                  alt="Avatar"
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                (() => {
+                  const spec = SPECIALTY_UI[form.specialty] || SPECIALTY_UI.General;
+                  const SpecIcon = spec.icon;
+                  return <SpecIcon className={`h-8 w-8 ${spec.color}`} />;
+                })()
+              )}
+            </div>
+
+            <div className="flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-brand-gold/30 bg-brand-gold/10 px-3 py-1.5 text-xs font-semibold text-brand-gold transition-colors hover:bg-brand-gold/20">
+                  <Upload className="h-3.5 w-3.5" />
+                  {isUploadingAvatar ? 'Procesando...' : form.avatarUrl ? 'Cambiar imagen' : 'Subir imagen'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    disabled={isUploadingAvatar}
+                    onChange={handleAvatarFile}
+                  />
+                </label>
+
+                {form.avatarUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => update('avatarUrl', '')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/20"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Quitar foto
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowUrlInput(!showUrlInput)}
+                    className="text-xs text-brand-accent hover:text-brand-ivory transition-colors"
+                  >
+                    {showUrlInput ? 'Ocultar URL' : 'O pegar URL'}
+                  </button>
+                )}
+              </div>
+
+              {showUrlInput && (
+                <input
+                  type="url"
+                  value={form.avatarUrl.startsWith('data:') ? '' : form.avatarUrl}
+                  onChange={(e) => update('avatarUrl', e.target.value)}
+                  placeholder="https://ejemplo.com/avatar.png"
+                  className="w-full rounded-lg border border-white/[0.08] bg-white/[0.02] px-3 py-1.5 text-xs text-brand-ivory outline-none placeholder:text-brand-accent/40 focus:border-brand-gold/40"
+                />
+              )}
+
+              <p className="text-[11px] font-light text-brand-accent/60">
+                {form.avatarUrl
+                  ? 'Imagen lista. Se mostrará en la tarjeta del asistente y en el chat.'
+                  : 'Sube una foto personalizada (PNG, JPG o WebP) o se usará el icono de la materia seleccionada.'}
+              </p>
+            </div>
+          </div>
+        </div>
         <FormField label="Descripcion breve" hint="Una linea que explique cuando usar este asistente.">
           <input
             type="text"
@@ -953,7 +1239,7 @@ const AssistantForm = ({ initial, editingId, onClose, onSave, prompts }) => {
                 {showMagicInput ? 'Cerrar generador' : 'Generar con IA (Mágico)'}
               </button>
             </div>
-            
+
             {showMagicInput && (
               <div className="mt-3 flex gap-2 rounded-xl border border-purple-500/20 bg-purple-500/5 p-3">
                 <input

@@ -2,6 +2,7 @@
 import React, { useEffect, useRef, useState, lazy, Suspense } from 'react';
 import toast, { Toaster } from 'react-hot-toast';
 
+import { Menu, X } from 'lucide-react';
 import LandingPage from './components/LandingPage';
 import LoginPage from './components/LoginPage';
 import LegalPage from './components/LegalPage';
@@ -19,12 +20,16 @@ const DriveVault = lazy(() => import('./components/DriveVault'));
 const DeadlineCalculator = lazy(() => import('./components/DeadlineCalculator'));
 const CalendarView = lazy(() => import('./components/CalendarView'));
 const OnboardingTour = lazy(() => import('./components/OnboardingTour'));
+const AdminPanel = lazy(() => import('./components/AdminPanel'));
+const FirmPanel = lazy(() => import('./components/FirmPanel'));
 import { getCurrentSession, onAuthStateChange, signOut, hasCompletedOnboarding } from './services/authService';
 import { getStoredDriveToken, onDriveTokenChange, onDriveTokenMessage } from './services/googleDriveService';
 import { setPendingAiInput, setActiveAssistant } from './services/aiBridge';
 import { loadCases } from './services/caseStore';
 import { loadAllPreferencesAsync } from './services/userPreferencesStore';
 import { checkDeadlinesAndNotify } from './services/notificationService';
+import { syncSubscriptionFromSupabase } from './services/subscriptionStore';
+import { fetchRoleContext, clearRoleContext, getCachedRoleContext } from './services/orgService';
 
 // Simple Error Boundary to catch render errors
 class ErrorBoundary extends React.Component {
@@ -48,11 +53,17 @@ class ErrorBoundary extends React.Component {
 
 function App() {
   const publicPath = window.location.pathname.replace(/\/+$/, '') || '/';
-  const validTabs = ['dashboard', 'case-workspace', 'library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings'];
+  const validTabs = ['dashboard', 'case-workspace', 'library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings', 'admin', 'firm'];
   const urlTab = publicPath.replace('/', '');
-  const [activeTab, setActiveTab] = useState(validTabs.includes(urlTab) ? urlTab : 'dashboard');
-  const [activeCaseId, setActiveCaseId] = useState(null);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const savedCaseId = typeof window !== 'undefined' ? window.localStorage.getItem('lusti_active_case_id') : null;
+  const initialTab = validTabs.includes(urlTab)
+    ? (urlTab === 'case-workspace' && !savedCaseId ? 'library' : urlTab)
+    : 'dashboard';
+  const [activeTab, setActiveTab] = useState(initialTab);
+  const [activeCaseId, setActiveCaseId] = useState(savedCaseId);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(
+    ['ai-chat', 'case-workspace', 'global-chat'].includes(initialTab)
+  );
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isLanding, setIsLanding] = useState(publicPath !== '/login');
   const [session, setSession] = useState(null);
@@ -63,6 +74,7 @@ function App() {
   const [showTakeOverMessage, setShowTakeOverMessage] = useState(false);
   const [closeFailed, setCloseFailed] = useState(false);
   const [libraryFocusTab, setLibraryFocusTab] = useState('hoy');
+  const [roleContext, setRoleContext] = useState(() => getCachedRoleContext());
 
   const tabId = useRef(() => `tab_${crypto.randomUUID?.() ?? Date.now()}_${Math.random().toString(36).slice(2, 8)}`).current;
   const channelRef = useRef(null);
@@ -263,6 +275,17 @@ function App() {
       checkDeadlinesAndNotify(cases, userId, { deadlineAlerts: true });
     };
 
+    fetchRoleContext()
+      .then((ctx) => {
+        if (ctx) setRoleContext(ctx);
+      })
+      .catch(() => {});
+
+    const onRoleUpdated = (evt) => {
+      setRoleContext(evt?.detail || getCachedRoleContext());
+    };
+    window.addEventListener('lusti-role-context-updated', onRoleUpdated);
+
     runCheck();
     const onFocus = () => runCheck();
     const interval = window.setInterval(runCheck, 5 * 60 * 1000);
@@ -271,12 +294,20 @@ function App() {
     return () => {
       window.clearInterval(interval);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('lusti-role-context-updated', onRoleUpdated);
     };
   }, [session?.user?.id]);
 
   const handleLogin = (nextSession) => {
     setSession(nextSession);
-    window.history.pushState({}, '', `/${activeTab}`);
+    syncSubscriptionFromSupabase().catch(() => {});
+    fetchRoleContext()
+      .then((ctx) => {
+        if (ctx) setRoleContext(ctx);
+      })
+      .catch(() => {});
+    setActiveTab('dashboard');
+    window.history.pushState({}, '', '/dashboard');
     setIsLanding(false);
     if (nextSession?.user?.id && !hasCompletedOnboarding(nextSession.user.id)) {
       setShowOnboarding(true);
@@ -285,17 +316,20 @@ function App() {
 
   const handleLogout = async () => {
     await signOut();
+    clearRoleContext();
+    setRoleContext(null);
     setSession(null);
     window.history.pushState({}, '', '/');
-    setActiveTab('library');
+    setActiveTab('dashboard');
     setIsLanding(true);
   };
 
   useEffect(() => {
     if (!isAuthLoading && session && (window.location.pathname === '/' || window.location.pathname === '/login')) {
-      window.history.replaceState({}, '', `/${activeTab}`);
+      setActiveTab('dashboard');
+      window.history.replaceState({}, '', '/dashboard');
     }
-  }, [session, isAuthLoading, activeTab]);
+  }, [session, isAuthLoading]);
 
   // Bloquea el boton "Atras" del navegador solo si intenta salir de la app
   // (landing, login, etc.). La navegacion interna la maneja el sidebar.
@@ -316,7 +350,7 @@ function App() {
 
     const onPopState = () => {
       const currentUrlTab = window.location.pathname.replace('/', '');
-      if (['case-workspace', 'library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings'].includes(currentUrlTab)) {
+      if (['dashboard', 'case-workspace', 'library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings', 'admin', 'firm'].includes(currentUrlTab)) {
         setActiveTab(currentUrlTab);
       }
       if (!window.history.state?.app) {
@@ -328,11 +362,31 @@ function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [session]);
 
+  const handleTabChange = (tab) => {
+    setActiveTab(tab);
+    try {
+      window.history.pushState({ app: true }, '', `/${tab}`);
+    } catch {
+      /* noop */
+    }
+    setIsSidebarCollapsed(tab === 'ai-chat' || tab === 'case-workspace' || tab === 'global-chat');
+    setIsMobileMenuOpen(false);
+  };
+
+  const openCaseWorkspace = (id) => {
+    setActiveCaseId(id);
+    try {
+      if (id) window.localStorage.setItem('lusti_active_case_id', id);
+    } catch {
+      /* noop */
+    }
+    handleTabChange('case-workspace');
+  };
+
   const openGlobalChat = async ({ pendingInput = null, assistant = null } = {}) => {
     if (pendingInput) setPendingAiInput(pendingInput);
     if (assistant) setActiveAssistant(assistant);
-    setActiveTab('global-chat');
-    setIsSidebarCollapsed(true);
+    handleTabChange('global-chat');
     return true;
   };
 
@@ -340,22 +394,24 @@ function App() {
     switch (activeTab) {
       case 'dashboard': return (
         <Dashboard
-          setActiveTab={setActiveTab}
-          onOpenCase={(id) => { setActiveCaseId(id); setActiveTab('case-workspace'); }}
+          setActiveTab={handleTabChange}
+          onOpenCase={openCaseWorkspace}
           isDriveConnected={isDriveConnected}
         />
       );
-      case 'case-workspace': return <CaseWorkspace caseId={activeCaseId} onClose={() => setActiveTab('library')} />;
-      case 'library': return <CaseLibrary setActiveTab={setActiveTab} onOpenCase={(id) => { setActiveCaseId(id); setActiveTab('case-workspace'); }} userId={session?.user?.id} focusTab={libraryFocusTab} onFocusTabChange={setLibraryFocusTab} />;
-      case 'ai-chat': return <ManagerBot onUseInChat={openGlobalChat} />;
-      case 'global-chat': return <GlobalChat onBack={() => setActiveTab('ai-chat')} />;
+      case 'case-workspace': return <CaseWorkspace caseId={activeCaseId} session={session} roleContext={roleContext} onClose={() => handleTabChange('library')} />;
+      case 'library': return <CaseLibrary setActiveTab={handleTabChange} onOpenCase={openCaseWorkspace} userId={session?.user?.id} roleContext={roleContext} focusTab={libraryFocusTab} onFocusTabChange={setLibraryFocusTab} />;
+      case 'ai-chat': return <ManagerBot onUseInChat={openGlobalChat} userId={session?.user?.id} userEmail={session?.user?.email} />;
+      case 'global-chat': return <GlobalChat onBack={() => handleTabChange('ai-chat')} userId={session?.user?.id} userEmail={session?.user?.email} />;
       case 'elperuano': return <ElPeruano />;
       case 'calendar': return (
         <CalendarView
-          onOpenCase={(id) => { setActiveCaseId(id); setActiveTab('case-workspace'); }}
+          onOpenCase={openCaseWorkspace}
         />
       );
       case 'settings': return <Settings session={session} />;
+      case 'firm': return <FirmPanel onOpenCase={openCaseWorkspace} roleContext={roleContext} />;
+      case 'admin': return <AdminPanel userEmail={session?.user?.email} />;
       default: return <div className="p-8 font-serif italic text-slate-400">Sección en construcción</div>;
     }
   };
@@ -369,13 +425,6 @@ function App() {
     }
   }
 
-  const handleTabChange = (tab) => {
-    setActiveTab(tab);
-    window.history.pushState({ app: true }, '', `/${tab}`);
-    setIsSidebarCollapsed(tab === 'ai-chat' || tab === 'case-workspace' || tab === 'global-chat');
-    setIsMobileMenuOpen(false);
-  };
-
   useEffect(() => {
     if (!isDriveConnected && activeTab === 'drive') {
       setActiveTab('library');
@@ -385,8 +434,10 @@ function App() {
   if (isAuthLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-100">
-        <div className="text-center">
-          <div className="mx-auto mb-4 h-8 w-8 rounded-full border border-zinc-800 border-t-zinc-900 animate-spin"></div>
+        <div className="text-center flex flex-col items-center">
+          <div className="relative mb-4 flex h-14 w-14 items-center justify-center overflow-hidden rounded-2xl bg-white p-1.5 shadow-2xl animate-pulse">
+            <img src="/logo.jpg" alt="LUSTI" className="h-full w-full object-contain" />
+          </div>
           <p className="text-[10px] font-bold uppercase tracking-[0.3em] text-slate-400">Cargando LUSTI</p>
         </div>
       </div>
@@ -409,6 +460,27 @@ function App() {
     return <LoginPage onLogin={handleLogin} onBack={() => { window.history.pushState({}, '', '/'); setIsLanding(true); }} />;
   }
 
+  if (roleContext?.isSuspended && !roleContext?.isSuperAdmin) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-brand-black p-6 text-brand-ivory">
+        <div className="w-full max-w-md rounded-2xl border border-red-500/20 bg-brand-dark p-8 text-center shadow-2xl">
+          <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-red-400">Acceso Suspendido</p>
+          <h1 className="mt-2 font-serif text-2xl font-bold text-brand-ivory">Cuenta temporalmente suspendida</h1>
+          <p className="mt-3 text-sm text-brand-accent/80">
+            Tu acceso a LUSTI ({session.user?.email}) se encuentra suspendido por administración. Contacta al administrador de tu estudio o a soporte de LUSTI.
+          </p>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="mt-6 w-full rounded-xl bg-brand-ivory px-4 py-3 text-xs font-bold uppercase tracking-wider text-brand-black hover:bg-white transition-colors"
+          >
+            Cerrar sesión
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <ErrorBoundary>
     <div className="flex h-screen bg-brand-black text-brand-ivory relative selection:bg-brand-gold/30 overflow-hidden font-sans">
@@ -419,9 +491,10 @@ function App() {
       <div className="md:hidden absolute top-6 left-6 z-50">
         <button 
           onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-          className="rounded-lg border border-white/[0.08] bg-brand-dark p-3 text-brand-ivory shadow-sm"
+          className="rounded-lg border border-white/[0.08] bg-brand-dark p-2.5 text-brand-ivory shadow-sm hover:border-white/[0.2] transition-colors"
+          aria-label="Menú principal"
         >
-            {isMobileMenuOpen ? '✖' : '☰'}
+          {isMobileMenuOpen ? <X className="h-5 w-5 text-brand-gold" /> : <Menu className="h-5 w-5 text-brand-ivory" />}
         </button>
       </div>
 
@@ -440,9 +513,10 @@ function App() {
               <Sidebar
                 activeTab={activeTab}
                 setActiveTab={handleTabChange}
-                onHome={() => setIsLanding(true)}
+                onHome={() => handleTabChange('dashboard')}
                 onLogout={handleLogout}
                 userEmail={session.user?.email}
+                roleContext={roleContext}
                 collapsed={isSidebarCollapsed}
                 onToggleCollapse={() => setIsSidebarCollapsed((value) => !value)}
                 showDrive={isDriveConnected}

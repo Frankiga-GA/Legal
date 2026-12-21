@@ -10,6 +10,7 @@ import { ChevronLeft, ChevronRight, Clock, Filter, X, RefreshCw, Plus } from 'lu
 import { loadCases, addCaseAsync, updateCaseAsync } from '../services/caseStore';
 import { syncDeadlinesToCalendar } from '../services/googleCalendarService';
 import { getStoredDriveToken, onDriveTokenChange } from '../services/googleDriveService';
+import { safeUUID } from '../utils/uuid';
 import toast from 'react-hot-toast';
 
 const PRIORITY_TONE = {
@@ -119,10 +120,10 @@ const CalendarView = ({ onOpenCase }) => {
     setLoading(true);
     try {
       let manualCase = cases.find(c => c.clientName === 'Agenda Manual' && c.id.startsWith('EXP-MANUAL-'));
-      const manualCaseId = manualCase ? manualCase.id : `EXP-MANUAL-${crypto.randomUUID().split('-')[0].toUpperCase()}`;
+      const manualCaseId = manualCase ? manualCase.id : `EXP-MANUAL-${safeUUID().split('-')[0].toUpperCase()}`;
       
       const newEvent = {
-        id: crypto.randomUUID(),
+        id: safeUUID(),
         date: newDateForm.date,
         title: newDateForm.title,
         priority: newDateForm.priority,

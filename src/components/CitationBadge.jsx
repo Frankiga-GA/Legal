@@ -17,11 +17,11 @@ const ICONS = {
 };
 
 const TONES = {
-  constitution: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
-  law: 'border-sky-500/30 bg-sky-500/10 text-sky-200',
-  decree: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200',
-  jurisprudence: 'border-purple-500/30 bg-purple-500/10 text-purple-200',
-  resolution: 'border-purple-500/30 bg-purple-500/10 text-purple-200',
+  constitution: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
+  law: 'border-sky-500/40 bg-sky-500/15 text-sky-200',
+  decree: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200',
+  jurisprudence: 'border-purple-500/40 bg-purple-500/15 text-purple-200',
+  resolution: 'border-purple-500/40 bg-purple-500/15 text-purple-200',
 };
 
 const TYPE_LABELS = {

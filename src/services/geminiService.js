@@ -21,7 +21,7 @@ export const abortActiveRequest = () => {
   }
 };
 
-const REQUEST_TIMEOUT = 20000; // 20s max antes de abortar
+const REQUEST_TIMEOUT = 120000; // 120s max (2 min) para documentos legales extensos y modelos 550B
 
 const fetchWithSignal = (url, options = {}) => {
   abortActiveRequest();
@@ -184,8 +184,22 @@ const getAccessToken = async () => {
   return data.session.access_token;
 };
 
-export const askBackend = async ({ prompt, temperature = 0.25, maxOutputTokens = 2048, responseJson = false, systemPrompt = null, history = null, fileName = null, fileText = null }) => {
-  const key = cacheKey({ prompt, systemPrompt, history, fileName, temperature, maxOutputTokens, responseJson });
+export const askBackend = async ({
+  prompt,
+  temperature = 0.25,
+  maxOutputTokens = 4096,
+  responseJson = false,
+  systemPrompt = null,
+  history = null,
+  fileName = null,
+  fileText = null,
+  provider = null,
+  model = null,
+}) => {
+  const activeProvider = provider || (typeof window !== 'undefined' ? localStorage.getItem('lusti-ai-provider') : null);
+  const activeModel = model || (typeof window !== 'undefined' ? localStorage.getItem('lusti-ai-model') : null);
+
+  const key = cacheKey({ prompt, systemPrompt, history, fileName, temperature, maxOutputTokens, responseJson, activeProvider, activeModel });
   if (key && !fileText) {
     const cached = cacheGet(key);
     if (cached) return cached;
@@ -207,6 +221,8 @@ export const askBackend = async ({ prompt, temperature = 0.25, maxOutputTokens =
       history,
       file_name: fileName,
       file_text: fileText,
+      provider: activeProvider,
+      model: activeModel,
     }),
   });
 

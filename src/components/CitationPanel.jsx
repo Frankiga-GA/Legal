@@ -53,35 +53,35 @@ const CitationPanel = ({ open, onClose, citations = [] }) => {
   return (
     <div className="fixed inset-0 z-50 flex">
       <div
-        className="flex-1 bg-black/60 backdrop-blur-sm"
+        className="flex-1 bg-black/40 backdrop-blur-sm transition-opacity"
         onClick={onClose}
         aria-hidden="true"
       />
-      <aside className="flex h-full w-full max-w-md flex-col border-l border-white/10 bg-slate-950 shadow-2xl">
-        <header className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+      <aside className="flex h-full w-full max-w-md flex-col border-l border-brand-gray bg-brand-dark shadow-2xl transition-colors">
+        <header className="flex items-center justify-between border-b border-brand-gray px-5 py-4 bg-brand-dark">
           <div className="flex items-center gap-2">
-            <Library className="h-4 w-4 text-amber-300" />
-            <h2 className="text-sm font-semibold text-white">Fuentes citadas</h2>
-            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-slate-300">
+            <Library className="h-4 w-4 text-amber-500" />
+            <h2 className="text-sm font-semibold text-brand-ivory">Fuentes citadas</h2>
+            <span className="rounded-full bg-brand-gray/60 px-2 py-0.5 text-[10px] font-medium text-brand-accent">
               {total}
             </span>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             {total > 0 && (
               <button
                 type="button"
                 onClick={handleCopyAll}
-                className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-200 transition-colors hover:bg-white/10"
+                className="flex items-center gap-1.5 rounded-lg border border-brand-gray bg-brand-dark px-2.5 py-1 text-[11px] font-medium text-brand-accent transition-colors hover:border-brand-accent hover:text-brand-ivory shadow-sm"
                 title="Copiar todas las referencias"
               >
-                {copyAll ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                {copyAll ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
                 Copiar todas
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-brand-accent transition-colors hover:bg-brand-gray/50 hover:text-brand-ivory"
               aria-label="Cerrar panel"
             >
               <X className="h-4 w-4" />
@@ -91,11 +91,11 @@ const CitationPanel = ({ open, onClose, citations = [] }) => {
 
         <div className="flex-1 overflow-y-auto px-5 py-4">
           {total === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center text-center text-slate-500">
-              <Library className="mb-3 h-8 w-8 opacity-50" />
-              <p className="text-sm">Todavia no hay citas en esta conversacion.</p>
-              <p className="mt-1 text-xs text-slate-600">
-                Preguntale a la IA sobre una norma o caso juridico y apareceran aca.
+            <div className="flex h-full flex-col items-center justify-center text-center text-brand-accent">
+              <Library className="mb-3 h-8 w-8 opacity-40 text-brand-accent" />
+              <p className="text-sm font-medium text-brand-ivory">Todavía no hay citas en esta conversación.</p>
+              <p className="mt-1 text-xs text-brand-accent/70">
+                Pregúntale a la IA sobre una norma o caso jurídico y aparecerán aquí.
               </p>
             </div>
           ) : (
@@ -104,12 +104,12 @@ const CitationPanel = ({ open, onClose, citations = [] }) => {
                 const Icon = ICON_BY_TYPE[group.type] || BookOpen;
                 return (
                   <section key={group.type}>
-                    <header className="mb-2 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      <Icon className="h-3 w-3" />
-                      {group.type === 'constitution' && 'Constitucion'}
+                    <header className="mb-2 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-brand-accent">
+                      <Icon className="h-3.5 w-3.5 text-brand-accent" />
+                      {group.type === 'constitution' && 'Constitución'}
                       {group.type === 'jurisprudence' && 'Jurisprudencia'}
                       {group.type === 'decree' && 'Leyes y decretos'}
-                      {group.type === 'law' && 'Codigos y articulos'}
+                      {group.type === 'law' && 'Códigos y artículos'}
                       {group.type === 'resolution' && 'Resoluciones'}
                     </header>
                     <div className="flex flex-wrap gap-2">

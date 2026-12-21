@@ -183,7 +183,7 @@ const FirmProfile = ({ userId, userEmail }) => {
     
     // Si la imagen es muy grande (más de 500kb), la comprimimos
     if (file.size > 500 * 1024) {
-      toast('Comprimiendo imagen...', { icon: '🔄' });
+      toast('Comprimiendo imagen...');
       const compressedBase64 = await compressImage(file);
       update(field, compressedBase64);
     } else {
@@ -700,12 +700,10 @@ const DriveIntegrationCard = () => {
       <div className="mb-6 flex items-start justify-between gap-4">
         <div>
           <h4 className="flex items-center gap-2 text-xl font-serif font-medium text-brand-ivory">
-            <span>Conectar con Google</span>
-            <span className="text-base" title="Google Drive">📁</span>
-            <span className="text-base" title="Google Calendar">📅</span>
+            <span>Conectar con Google Workspace</span>
           </h4>
           <p className="mt-2 text-sm font-light leading-relaxed text-brand-accent/40">
-            Acceso a Google Drive y Google Calendar
+            Sincronización con Google Drive y Google Calendar
           </p>
         </div>
         <span className={`rounded-full border px-3 py-1 text-[9px] font-bold uppercase tracking-widest ${

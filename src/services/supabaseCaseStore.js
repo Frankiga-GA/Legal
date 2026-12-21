@@ -1,4 +1,5 @@
 import { isSupabaseConfigured, supabase } from '../utils/supabase';
+import { apiAuthFetch } from './orgService';
 
 const TABLE_NAME = 'cases';
 
@@ -32,6 +33,8 @@ const toAppCase = (row) => ({
   cuaderno: row.cuaderno || '',
   escritoNro: row.escrito_nro || '',
   metadata: row.metadata || {},
+  permissions: row._permissions || null,
+  isOwner: row._isOwner !== undefined ? row._isOwner : undefined,
 });
 
 const toDbCase = (caseData) => ({
@@ -69,7 +72,26 @@ export const fetchSupabaseCases = async () => {
   const userId = await getCurrentUserId();
   if (!userId) return { cases: [], error: null, skipped: true };
 
-  // Al no filtrar por user_id, RLS devolverá los propios Y los compartidos
+  // Ruta autoritativa multi-estudio (devuelve expedientes propios, del estudio y compartidos + permisos)
+  try {
+    const res = await apiAuthFetch('/cases');
+    if (Array.isArray(res?.cases)) {
+      const mappedCases = res.cases.map((row) => ({
+        ...toAppCase(row),
+        isOwner: row._isOwner !== undefined ? row._isOwner : row.user_id === userId,
+        isShared: row.user_id !== userId,
+      }));
+      const uniqueCases = Array.from(new Map(mappedCases.map((c) => [c.id, c])).values());
+      return { cases: uniqueCases, error: null, skipped: false };
+    }
+  } catch (apiErr) {
+    if (apiErr?.message?.includes('suspendida') || apiErr?.message?.includes('403')) {
+      return { cases: [], error: apiErr, skipped: false };
+    }
+    console.warn('[supabaseCaseStore] Fallback a consulta directa:', apiErr?.message);
+  }
+
+  // Fallback directo si backend no responde
   const { data, error } = await supabase
     .from(TABLE_NAME)
     .select('*')
@@ -77,14 +99,12 @@ export const fetchSupabaseCases = async () => {
 
   if (error) return { cases: [], error, skipped: false };
   
-  // Agregamos flags isOwner y isShared para la UI
   const mappedCases = (data || []).map((row) => ({
     ...toAppCase(row),
     isOwner: row.user_id === userId,
     isShared: row.user_id !== userId,
   }));
   
-  // Eliminar duplicados en caso de que existan en la DB por falta de constraints previos
   const uniqueCases = Array.from(new Map(mappedCases.map(c => [c.id, c])).values());
   
   return { cases: uniqueCases, error: null, skipped: false };
@@ -98,16 +118,17 @@ export const updateSupabaseCase = async (oldCaseId, caseData) => {
 
   const payload = {
     ...toDbCase(caseData),
-    user_id: userId,
   };
 
-  // Si el ID cambió, actualizamos la fila específica usando el ID anterior para no duplicar
-  const { error } = await supabase
-    .from(TABLE_NAME)
-    .update(payload)
-    .eq('id', oldCaseId);
-
-  return { error, skipped: false };
+  try {
+    const res = await apiAuthFetch(`/cases/${encodeURIComponent(oldCaseId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    return { data: res?.case ? toAppCase(res.case) : null, error: null, skipped: false };
+  } catch (apiErr) {
+    return { error: apiErr, skipped: false };
+  }
 };
 
 export const upsertSupabaseCase = async (caseData) => {
@@ -116,7 +137,6 @@ export const upsertSupabaseCase = async (caseData) => {
 
 export const insertSupabaseCase = async (caseData) => {
   if (!canUseSupabaseCases()) {
-    // Modo local: simular un ID temporal
     return { data: { ...caseData, id: `temp-${Date.now()}` }, error: null, skipped: true };
   }
 
@@ -125,26 +145,22 @@ export const insertSupabaseCase = async (caseData) => {
 
   const payload = {
     ...toDbCase(caseData),
-    user_id: userId,
   };
-  
-  // Borramos el ID solo si está vacío o es un id temporal para que Supabase genere la secuencia
-  if (!payload.id || payload.id.startsWith('temp-') || payload.id.trim() === '') {
-    delete payload.id;
+
+  try {
+    const res = await apiAuthFetch('/cases', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (res?.case) {
+      const mapped = toAppCase(res.case);
+      mapped.isOwner = true;
+      return { data: mapped, error: null, skipped: false };
+    }
+    return { data: null, error: new Error('No se recibió el expediente creado.'), skipped: false };
+  } catch (apiErr) {
+    return { data: null, error: apiErr, skipped: false };
   }
-
-  const { data, error } = await supabase
-    .from(TABLE_NAME)
-    .insert(payload)
-    .select()
-    .single();
-
-  if (error || !data) return { data: null, error, skipped: false };
-  
-  // Retornamos el objeto ya mapeado con el ID final (ej: EXP-2026-015)
-  const mapped = toAppCase(data);
-  mapped.isOwner = true;
-  return { data: mapped, error: null, skipped: false };
 };
 
 export const replaceSupabaseCases = async (cases) => {
@@ -173,11 +189,10 @@ export const deleteSupabaseCase = async (caseId) => {
   const userId = await getCurrentUserId();
   if (!userId) return { error: null, skipped: true };
 
-  const { error } = await supabase
-    .from(TABLE_NAME)
-    .delete()
-    .eq('id', caseId)
-    .eq('user_id', userId);
-
-  return { error, skipped: false };
+  try {
+    await apiAuthFetch(`/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' });
+    return { error: null, skipped: false };
+  } catch (apiErr) {
+    return { error: apiErr, skipped: false };
+  }
 };

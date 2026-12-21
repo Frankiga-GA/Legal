@@ -112,8 +112,8 @@ const LandingPage = ({ onGetStarted }) => {
           <AnimatedSection direction="down">
             <nav className="flex items-center justify-between">
               <div className="flex items-center gap-4">
-                <div className="rounded-lg bg-brand-gold p-3 text-brand-black shadow-[0_0_20px_rgba(228,228,231,0.15)]">
-                  <Scale className="h-5 w-5" />
+                <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/[0.1] bg-white p-1 shadow-[0_0_20px_rgba(255,255,255,0.15)]">
+                  <img src="/logo.jpg" alt="LUSTI" className="h-full w-full object-contain" />
                 </div>
                 <div>
                   <p className="font-serif text-xl font-bold tracking-tight text-white">LUSTI</p>
@@ -147,7 +147,7 @@ const LandingPage = ({ onGetStarted }) => {
                     Convierte expedientes dispersos en una operacion legal inteligente.
                   </h1>
                   <p className="max-w-2xl text-lg font-light leading-8 text-slate-300 md:text-xl">
-                    LUSTI organiza casos, documentos, vencimientos y asistentes IA para que una firma trabaje con mas control, menos busqueda manual y respuestas mejor sustentadas. 
+                    LUSTI organiza casos, documentos, vencimientos y asistentes IA para que una firma trabaje con mas control, menos busqueda manual y respuestas mejor sustentadas.
                     <br /><br />
                     <strong>Propósito de la aplicación:</strong> LUSTI es un software B2B de gestión documental. Se integra con Google Drive de manera segura (solo lectura) para que los abogados puedan importar sus documentos legales y analizarlos con Inteligencia Artificial directamente en la plataforma.
                   </p>
@@ -317,7 +317,10 @@ const LandingPage = ({ onGetStarted }) => {
 
       <footer className="relative z-10 border-t border-white/[0.06] px-6 py-10">
         <div className="mx-auto flex max-w-7xl flex-col gap-4 text-center md:flex-row md:items-center md:justify-between md:text-left">
-          <p className="font-serif text-xl text-brand-ivory">LUSTI</p>
+          <div className="flex items-center gap-3 justify-center md:justify-start">
+            <img src="/logo.jpg" alt="LUSTI" className="h-7 w-7 rounded-lg object-contain bg-white p-0.5" />
+            <p className="font-serif text-xl text-brand-ivory">LUSTI</p>
+          </div>
           <div className="flex flex-col gap-2 text-sm text-brand-accent/50 md:flex-row md:gap-6">
             <a href="/privacy" className="transition-colors hover:text-brand-ivory">Política de Privacidad</a>
             <a href="/terms" className="transition-colors hover:text-brand-ivory">Condiciones del Servicio</a>

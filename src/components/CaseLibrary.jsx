@@ -22,15 +22,24 @@ import {
   HelpCircle,
   Sparkles,
   Inbox,
+  Briefcase,
+  Clock,
 } from 'lucide-react';
 import CreateCaseModal from './CreateCaseModal';
 import MultiShareModal from './MultiShareModal';
 import { addCaseAsync, deleteCaseAsync, loadCases, updateCaseAsync } from '../services/caseStore';
 import { uploadDocumentToBackend } from '../services/documentBackendService';
 import { extractResolutionDetails } from '../services/geminiService';
+import { safeUUID } from '../utils/uuid';
+import { getCachedRoleContext, hasCasePermission } from '../services/orgService';
 
-const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusTab, onFocusTabChange }) => {
+const CaseLibrary = ({ setActiveTab, onOpenCase, userId, roleContext: roleContextProp = null, focusTab: defaultFocusTab, onFocusTabChange }) => {
   const [cases, setCases] = useState([]);
+  const activeRoleCtx = roleContextProp || getCachedRoleContext();
+  const canCreate = hasCasePermission('canCreateCases', activeRoleCtx);
+  const canEdit = hasCasePermission('canEditCases', activeRoleCtx);
+  const canUpload = hasCasePermission('canUploadDocs', activeRoleCtx);
+  const canShare = hasCasePermission('canShareCases', activeRoleCtx);
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState('Todas');
   const [sortBy, setSortBy] = useState('urgencia'); // 'urgencia' | 'plazo' | 'reciente' | 'nombre'
@@ -79,10 +88,14 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
   }, [onboardingKey]);
 
   const handleSaveNewCase = async (newCase) => {
+    if (!canCreate) {
+      setStatusMessage('No tienes permiso para crear expedientes en tu estudio.');
+      return;
+    }
     const result = await addCaseAsync(cases, newCase);
     setCases(result.cases);
     setStatusMessage(result.error
-      ? `Expediente ${newCase.id} guardado localmente. Supabase no respondió.`
+      ? (result.error?.message || `No se pudo guardar el expediente ${newCase.id} en la nube.`)
       : `Expediente ${newCase.id} creado y guardado.`
     );
     dismissOnboarding();
@@ -99,11 +112,12 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
 
   const handleUpdateCase = async (caseId, changes) => {
     const result = await updateCaseAsync(cases, caseId, changes);
+    if (result.error) {
+      setStatusMessage(result.error?.message || 'No se pudo actualizar el expediente.');
+      return;
+    }
     setCases(result.cases);
-    setStatusMessage(result.error
-      ? 'Expediente actualizado localmente. Supabase no respondió.'
-      : 'Expediente actualizado.'
-    );
+    setStatusMessage('Expediente actualizado.');
   };
 
   const handleDeleteCase = async (caseId) => {
@@ -111,6 +125,10 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
       return;
     }
     const result = await deleteCaseAsync(cases, caseId);
+    if (result.error) {
+      setStatusMessage(result.error?.message || 'No tienes permiso para eliminar este expediente.');
+      return;
+    }
     setCases(result.cases);
     setStatusMessage(`Expediente ${caseId} eliminado permanentemente.`);
   };
@@ -118,6 +136,7 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
   // Cambia el estado del expediente al siguiente en el ciclo: Activo → Pendiente → Cerrado → Activo
   const handleCycleStatus = async (e, caso) => {
     e.stopPropagation();
+    if (!canEdit) return;
     const currentIndex = STATUS_CYCLE.indexOf(caso.status);
     const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % STATUS_CYCLE.length;
     const nextStatus = STATUS_CYCLE[nextIndex];
@@ -126,6 +145,7 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
 
   // Inline editing actions
   const startEditing = (caseId, field, value) => {
+    if (!canEdit) return;
     setEditingCell({ caseId, field });
     setEditValue(value || '');
   };
@@ -139,6 +159,11 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
 
   // Direct automatic upload flow (Subir resolución -> Analizar expediente -> resultado listo)
   const handleQuickUpload = async (e, caseId) => {
+    if (!canUpload) {
+      e.target.value = '';
+      setStatusMessage('No tienes permiso para subir documentos.');
+      return;
+    }
     const file = e.target.files[0];
     if (!file) return;
 
@@ -152,7 +177,7 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
       const aiDetails = await extractResolutionDetails(extractedText);
       
       const newDoc = {
-        id: crypto.randomUUID(),
+        id: safeUUID(),
         name: file.name,
         size: (file.size / 1024).toFixed(2) + ' KB',
         date: new Date().toISOString().split('T')[0],
@@ -316,11 +341,11 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
     const totalDates = cases.reduce((total, caso) => total + getCount(caso.importantDates), 0);
 
     return [
-      { label: 'Total expedientes', value: cases.length },
-      { label: 'Activos', value: cases.filter(caso => caso.status === 'Activo').length },
-      { label: 'Pendientes', value: cases.filter(caso => caso.status === 'Pendiente').length },
-      { label: 'Documentos', value: totalDocs },
-      { label: 'Fechas', value: totalDates },
+      { label: 'Total expedientes', value: cases.length, icon: Briefcase },
+      { label: 'Activos en trámite', value: cases.filter(caso => caso.status === 'Activo').length, icon: Clock },
+      { label: 'Pendientes', value: cases.filter(caso => caso.status === 'Pendiente').length, icon: CalendarClock },
+      { label: 'Documentos adjuntos', value: totalDocs, icon: FileText },
+      { label: 'Plazos judiciales', value: totalDates, icon: CalendarDays },
     ];
   }, [cases]);
 
@@ -340,7 +365,18 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
     }).length;
   }, [cases]);
 
-  const greetingText = useMemo(() => formatGreeting(hoyCount), [hoyCount]);
+  const getTabCount = (tabId) => {
+    if (tabId === 'hoy') return hoyCount;
+    if (tabId === 'todos') return cases.length;
+    if (tabId === 'propios') return cases.filter(c => c.isOwner !== false).length;
+    if (tabId === 'compartidos') return cases.filter(c => c.isShared === true).length;
+    if (tabId === 'activos') return cases.filter(c => c.status === 'Activo').length;
+    if (tabId === 'pendientes') return cases.filter(c => c.status === 'Pendiente').length;
+    if (tabId === 'cerrados') return cases.filter(c => c.status === 'Cerrado').length;
+    return null;
+  };
+
+  const greetingText = useMemo(() => formatGreeting(hoyCount, cases.length), [hoyCount, cases.length]);
 
   return (
     <div className="min-h-screen bg-brand-black p-6 md:p-10">
@@ -358,67 +394,74 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
             <div className="flex rounded-lg border border-white/[0.08] bg-white/[0.02] p-1 shrink-0">
               <button
                 onClick={() => { setViewMode('cards'); try { localStorage.setItem('lusti-inventory-view', 'cards'); } catch {} }}
-                className={`flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition-all ${
+                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold uppercase tracking-wider transition-all ${
                   viewMode === 'cards'
                     ? 'bg-brand-gold text-brand-black shadow-md'
                     : 'text-brand-accent hover:text-brand-ivory'
                 }`}
+                title="Vista de Tarjetas"
               >
                 <Inbox className="h-3.5 w-3.5" />
-                Tarjetas
-              </button>
-              <button
-                onClick={() => { setViewMode('excel'); try { localStorage.setItem('lusti-inventory-view', 'excel'); } catch {} }}
-                className={`flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition-all ${
-                  viewMode === 'excel'
-                    ? 'bg-brand-gold text-brand-black shadow-md'
-                    : 'text-brand-accent hover:text-brand-ivory'
-                }`}
-              >
-                <Table className="h-3.5 w-3.5" />
-                Planilla
+                <span>Tarjetas</span>
               </button>
               <button
                 onClick={() => { setViewMode('standard'); try { localStorage.setItem('lusti-inventory-view', 'standard'); } catch {} }}
-                className={`flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition-all ${
+                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold uppercase tracking-wider transition-all ${
                   viewMode === 'standard'
                     ? 'bg-brand-gold text-brand-black shadow-md'
                     : 'text-brand-accent hover:text-brand-ivory'
                 }`}
+                title="Vista Estándar"
               >
                 <FileText className="h-3.5 w-3.5" />
-                Estándar
+                <span>Estándar</span>
+              </button>
+              <button
+                onClick={() => { setViewMode('excel'); try { localStorage.setItem('lusti-inventory-view', 'excel'); } catch {} }}
+                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold uppercase tracking-wider transition-all ${
+                  viewMode === 'excel'
+                    ? 'bg-brand-gold text-brand-black shadow-md'
+                    : 'text-brand-accent hover:text-brand-ivory'
+                }`}
+                title="Vista de Planilla"
+              >
+                <Table className="h-3.5 w-3.5" />
+                <span>Planilla</span>
               </button>
             </div>
             
-            <button
-              onClick={() => {
-                setIsSelectionMode(!isSelectionMode);
-                if (isSelectionMode) setSelectedCases(new Set());
-              }}
-              className={`inline-flex items-center justify-center gap-2 rounded-lg border px-4 py-3 text-sm font-semibold transition-colors ${
-                isSelectionMode 
-                  ? 'border-brand-gold bg-brand-gold/10 text-brand-gold' 
-                  : 'border-white/[0.08] bg-white/[0.02] text-brand-accent hover:border-brand-gold/25 hover:text-brand-ivory'
-              }`}
-            >
-              <Check className="h-4 w-4" />
-              {isSelectionMode ? 'Cancelar' : 'Seleccionar'}
-            </button>
+            {cases.length > 0 && canShare && (
+              <button
+                onClick={() => {
+                  setIsSelectionMode(!isSelectionMode);
+                  if (isSelectionMode) setSelectedCases(new Set());
+                }}
+                className={`inline-flex items-center justify-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                  isSelectionMode 
+                    ? 'border-brand-gold bg-brand-gold/10 text-brand-gold' 
+                    : 'border-white/[0.08] bg-white/[0.02] text-brand-accent hover:border-brand-gold/25 hover:text-brand-ivory'
+                }`}
+              >
+                <Check className="h-3.5 w-3.5" />
+                {isSelectionMode ? 'Cancelar' : 'Seleccionar'}
+              </button>
+            )}
             <button
               onClick={() => setActiveTab?.('ai-chat')}
-              className="inline-flex items-center justify-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.02] px-4 py-3 text-sm font-semibold text-brand-accent hover:border-brand-gold/25 hover:text-brand-ivory transition-colors"
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.02] px-3.5 py-2 text-xs font-semibold text-brand-accent hover:border-brand-gold/25 hover:text-brand-ivory transition-colors"
             >
-              <MessageSquare className="h-4 w-4" />
+              <MessageSquare className="h-3.5 w-3.5" />
               Asistente IA
             </button>
-            <button
-              onClick={() => setIsCreateModalOpen(true)}
-              className="flex items-center gap-2 rounded-lg bg-brand-ivory px-6 py-3 font-bold tracking-tight text-brand-black transition-colors hover:bg-white"
-            >
-              <Plus className="h-5 w-5" />
-              Crear expediente
-            </button>
+            {cases.length > 0 && canCreate && (
+              <button
+                onClick={() => setIsCreateModalOpen(true)}
+                className="flex items-center gap-2 rounded-lg bg-brand-ivory px-5 py-2 text-xs font-bold tracking-tight text-brand-black transition-all hover:bg-white hover:shadow-lg"
+              >
+                <Plus className="h-4 w-4" />
+                Crear expediente
+              </button>
+            )}
           </div>
         </header>
 
@@ -428,13 +471,21 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
           </div>
         )}
 
-        <section className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-          {vaultStats.map((stat) => (
-            <div key={stat.label} className="rounded-lg border border-white/[0.08] bg-white/[0.015] p-4">
-              <p className="text-2xl font-serif text-brand-ivory">{stat.value}</p>
-              <p className="mt-1 text-xs font-bold text-brand-accent">{stat.label}</p>
-            </div>
-          ))}
+        <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+          {vaultStats.map((stat) => {
+            const Icon = stat.icon;
+            return (
+              <div key={stat.label} className="flex items-center gap-3 rounded-xl border border-white/[0.06] bg-white/[0.015] p-3 transition-colors hover:border-white/[0.12] hover:bg-white/[0.025]">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white/[0.03] text-brand-gold border border-white/[0.05]">
+                  <Icon className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xl font-serif font-semibold text-brand-ivory leading-tight">{stat.value}</p>
+                  <p className="truncate text-[11px] font-medium text-brand-accent">{stat.label}</p>
+                </div>
+              </div>
+            );
+          })}
         </section>
 
         {/* Tabs de foco: HOY (default) / Todos / Activos / Pendientes / Cerrados */}
@@ -442,12 +493,13 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
           {TABS.map((tab) => {
             const isHoy = tab.id === 'hoy';
             const isActive = focusTab === tab.id;
+            const tabCount = getTabCount(tab.id);
             return (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setFocusTab(tab.id)}
-                className={`inline-flex items-center gap-2 rounded-t-md px-4 py-2.5 text-xs font-bold uppercase tracking-wider transition-all border-b-2 -mb-px ${
+                className={`inline-flex items-center gap-2 rounded-t-md px-3.5 py-2 text-xs font-bold uppercase tracking-wider transition-all border-b-2 -mb-px ${
                   isActive
                     ? isHoy
                       ? 'border-red-500/70 text-brand-ivory bg-white/[0.04]'
@@ -457,15 +509,17 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
               >
                 {isHoy && <Flame className={`h-3.5 w-3.5 ${isActive ? 'text-red-400' : 'text-brand-accent'}`} />}
                 <span>{tab.label}</span>
-                {isHoy && (
-                  <span className={`inline-flex min-w-[1.25rem] items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                    isActive
-                      ? hoyCount > 0
-                        ? 'bg-red-500/20 text-red-300'
-                        : 'bg-emerald-500/20 text-emerald-300'
-                      : 'bg-white/[0.06] text-brand-accent'
+                {cases.length > 0 && typeof tabCount === 'number' && (
+                  <span className={`inline-flex min-w-[1.25rem] items-center justify-center rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                    isHoy
+                      ? isActive
+                        ? tabCount > 0 ? 'bg-red-500/20 text-red-300' : 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-white/[0.06] text-brand-accent'
+                      : isActive
+                        ? 'bg-brand-gold/20 text-brand-gold'
+                        : 'bg-white/[0.06] text-brand-accent'
                   }`}>
-                    {hoyCount}
+                    {tabCount}
                   </span>
                 )}
               </button>
@@ -521,65 +575,95 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
           </div>
         )}
 
-        {/* Empty state */}
-        {!loading && filteredCases.length === 0 && focusTab !== 'papelera' && (
-          <div className="mt-12 flex flex-col items-center justify-center text-center">
-            <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-white/[0.04]">
-              <FileText className="h-8 w-8 text-brand-accent/60" />
-            </div>
-            <h3 className="text-xl font-bold text-brand-ivory">Aún no tienes expedientes</h3>
-            <p className="mt-2 max-w-sm text-sm text-brand-accent">
-              Crea tu primer expediente y la IA de LUSTI empezará a ayudarte con plazos legales, búsqueda en El Peruano y más.
-            </p>
-            <button
-              onClick={() => setIsCreateModalOpen(true)}
-              className="mt-6 inline-flex items-center gap-2 rounded-lg bg-brand-ivory px-6 py-3 font-bold text-brand-black transition-colors hover:bg-white"
-            >
-              <Plus className="h-5 w-5" />
-              Crear expediente
-            </button>
-          </div>
-        )}
-
-        {viewMode === 'cards' ? (
-          <>
-
-        {/* View Mode: Tarjetas (default) */}
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {filteredCases.length > 0 ? (
-              displayedCases.map((caso) => (
-                <CaseCard
-                  key={caso.id}
-                  caso={caso}
-                  isUploading={uploadingCaseId === caso.id}
-                  uploadStatus={uploadStatus}
-                  onOpen={() => onOpenCase(caso.id)}
-                  onUpload={(e) => handleQuickUpload(e, caso.id)}
-                  onCycleStatus={handleCycleStatus}
-                  isSelected={selectedCases.has(caso.id)}
-                  onToggleSelection={(e) => toggleSelection(caso.id, e)}
-                  isSelectionMode={isSelectionMode}
-                />
-              ))
-            ) : (
-              <div className="col-span-full rounded-lg border border-white/[0.08] bg-white/[0.015] px-8 py-16 text-center">
-                {focusTab === 'hoy' ? (
-                  <div className="flex flex-col items-center justify-center space-y-3">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500/10">
-                      <Check className="h-6 w-6 text-emerald-400" />
-                    </div>
-                    <p className="text-base font-semibold text-brand-ivory">Todo al día</p>
-                    <p className="text-xs text-brand-accent">No tenés plazos urgentes para los próximos días.</p>
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center justify-center space-y-4">
-                    <Search className="h-10 w-10 text-brand-accent/20" />
-                    <p className="text-sm font-light text-brand-accent">Sin resultados en la lista actual.</p>
-                  </div>
-                )}
+        {/* Vista principal según haya expedientes o estado vacío */}
+        {!loading && filteredCases.length === 0 ? (
+          cases.length === 0 ? (
+            /* Nuevo usuario: 0 expedientes en total */
+            <div className="my-8 flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.015] p-12 text-center shadow-2xl backdrop-blur-sm">
+              <div className="mb-4 flex h-20 w-20 items-center justify-center rounded-2xl border border-brand-gold/25 bg-brand-gold/10 text-brand-gold shadow-lg shadow-brand-gold/5">
+                <FileText className="h-10 w-10" />
               </div>
-            )}
-          </div>
+              <h3 className="text-2xl font-serif font-medium text-brand-ivory">Aún no tienes expedientes registrados</h3>
+              <p className="mt-2 max-w-md text-sm text-brand-accent leading-relaxed">
+                {canCreate
+                  ? 'Crea tu primer expediente legal para comenzar a organizar tus casos, controlar plazos perentorios y consultar con la IA de LUSTI.'
+                  : 'Aún no tienes expedientes asignados en tu estudio. Solicita acceso al administrador del estudio.'}
+              </p>
+              {canCreate && (
+                <button
+                  onClick={() => setIsCreateModalOpen(true)}
+                  className="mt-6 inline-flex items-center gap-2.5 rounded-xl bg-brand-gold px-7 py-3.5 text-sm font-bold text-brand-black shadow-lg shadow-brand-gold/20 transition-all hover:bg-brand-gold/90 hover:scale-[1.02]"
+                >
+                  <Plus className="h-5 w-5" />
+                  Crear primer expediente
+                </button>
+              )}
+            </div>
+          ) : (
+            /* Filtro sin resultados pero sí hay expedientes en la cuenta */
+            <div className="my-8 flex flex-col items-center justify-center rounded-2xl border border-white/[0.06] bg-white/[0.01] p-12 text-center">
+              {focusTab === 'hoy' ? (
+                <div className="flex flex-col items-center justify-center space-y-3">
+                  <div className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                    <Check className="h-7 w-7" />
+                  </div>
+                  <h4 className="text-lg font-semibold text-brand-ivory">Todo al día</h4>
+                  <p className="text-xs text-brand-accent max-w-sm">
+                    No tienes plazos perentorios pendientes de atención inmediata para los próximos días.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setFocusTab('todos')}
+                    className="mt-2 text-xs font-semibold text-brand-gold hover:underline"
+                  >
+                    Ver todos los expedientes
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center space-y-3">
+                  <div className="flex h-14 w-14 items-center justify-center rounded-full bg-white/[0.04] text-brand-accent/60">
+                    <Search className="h-7 w-7" />
+                  </div>
+                  <h4 className="text-lg font-semibold text-brand-ivory">No se encontraron expedientes</h4>
+                  <p className="text-xs text-brand-accent max-w-sm">
+                    No hay casos que coincidan con los filtros o término de búsqueda ingresado.
+                  </p>
+                  {(searchTerm || typeFilter !== 'Todas') && (
+                    <button
+                      type="button"
+                      onClick={() => { setSearchTerm(''); setTypeFilter('Todas'); }}
+                      className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.03] px-3.5 py-1.5 text-xs font-medium text-brand-ivory hover:bg-white/[0.06]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Limpiar filtros
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        ) : (
+          viewMode === 'cards' ? (
+            <>
+              {/* View Mode: Tarjetas (default) */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {displayedCases.map((caso) => (
+                  <CaseCard
+                    key={caso.id}
+                    caso={caso}
+                    isUploading={uploadingCaseId === caso.id}
+                    uploadStatus={uploadStatus}
+                    onOpen={() => onOpenCase(caso.id)}
+                    onUpload={(e) => handleQuickUpload(e, caso.id)}
+                    onCycleStatus={handleCycleStatus}
+                    canEdit={canEdit}
+                    canUpload={canUpload}
+                    isSelected={selectedCases.has(caso.id)}
+                    onToggleSelection={(e) => toggleSelection(caso.id, e)}
+                    isSelectionMode={isSelectionMode}
+                  />
+                ))}
+              </div>
           {hasMore && (
             <div className="flex justify-center pt-4 pb-2">
               <button
@@ -598,7 +682,7 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-white/[0.08] bg-white/[0.02] px-6 py-3.5 gap-2">
               <div className="flex items-center gap-2 text-xs text-brand-gold">
                 <HelpCircle className="h-4 w-4 flex-shrink-0" />
-                <span>💡 <strong>Consejo rápido:</strong> Haz doble clic en las celdas de <strong>Avance (Resumen IA)</strong> o <strong>Audiencia Virtual</strong> para editarlas al instante.</span>
+                <span><strong>Consejo rápido:</strong> Haz doble clic en las celdas de <strong>Avance (Resumen IA)</strong> o <strong>Audiencia Virtual</strong> para editarlas al instante.</span>
               </div>
               <div className="text-[10px] font-bold uppercase tracking-widest text-brand-accent">
                 Planilla de Gestión Activa
@@ -637,8 +721,9 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
                             <div className="flex items-center gap-1.5">
                               <span>{caso.id}</span>
                               {caso.isAiUpdated && (
-                                <span className="rounded bg-brand-gold/15 px-1.5 py-0.5 text-[8px] font-bold text-brand-gold uppercase tracking-wider" title="Actualizado por la IA automáticamente">
-                                  🤖 IA
+                                <span className="inline-flex items-center gap-1 rounded bg-brand-gold/15 px-1.5 py-0.5 text-[8px] font-bold text-brand-gold uppercase tracking-wider" title="Actualizado por la IA automáticamente">
+                                  <Sparkles className="h-2.5 w-2.5" />
+                                  <span>IA</span>
                                 </span>
                               )}
                             </div>
@@ -797,19 +882,21 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
                                 {(!Array.isArray(caso.documents) || caso.documents.length === 0) && (
                                   <span className="h-1.5 w-1.5 rounded-full bg-brand-gold/60" title="Sin documentos todavía" />
                                 )}
-                                <label
-                                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-brand-gold/30 bg-brand-gold/0 px-2 py-1.5 text-brand-gold opacity-0 transition-all duration-150 group-hover:border-brand-gold/60 group-hover:bg-brand-gold/15 group-hover:opacity-100 hover:!bg-brand-gold hover:!text-brand-black"
-                                  title="Subir resolución"
-                                >
-                                  <Upload className="h-3.5 w-3.5" />
-                                  <span className="text-[10px] font-bold uppercase tracking-wider">Subir</span>
-                                  <input
-                                    type="file"
-                                    accept=".pdf,.doc,.docx,.jpg,.png"
-                                    onChange={(e) => handleQuickUpload(e, caso.id)}
-                                    className="hidden"
-                                  />
-                                </label>
+                                {canUpload && (
+                                  <label
+                                    className="flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-brand-gold/30 bg-brand-gold/0 px-2 py-1.5 text-brand-gold opacity-0 transition-all duration-150 group-hover:border-brand-gold/60 group-hover:bg-brand-gold/15 group-hover:opacity-100 hover:!bg-brand-gold hover:!text-brand-black"
+                                    title="Subir resolución"
+                                  >
+                                    <Upload className="h-3.5 w-3.5" />
+                                    <span className="text-[10px] font-bold uppercase tracking-wider">Subir</span>
+                                    <input
+                                      type="file"
+                                      accept=".pdf,.doc,.docx,.jpg,.png"
+                                      onChange={(e) => handleQuickUpload(e, caso.id)}
+                                      className="hidden"
+                                    />
+                                  </label>
+                                )}
                               </div>
                             )}
                           </td>
@@ -879,7 +966,7 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
                     <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-brand-accent">Cliente</th>
                     <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-brand-accent">Materia</th>
                     <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-brand-accent">Estado</th>
-                    <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-brand-accent">Actividad</th>
+                    <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-brand-accent">Último Hito / Avance</th>
                     <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-brand-accent">Próximo vencimiento</th>
                     <th className="px-6 py-4 text-right text-xs font-bold uppercase tracking-wider text-brand-accent">Detalles</th>
                   </tr>
@@ -916,7 +1003,13 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
                               </div>
                               <div>
                                 <span className="font-serif font-medium text-brand-ivory">{caso.id}</span>
-                                <div className="mt-1 text-[10px] uppercase tracking-wider text-brand-accent">Actualizado {caso.lastUpdate}</div>
+                                <div className="mt-1 flex items-center gap-2 text-[10px] uppercase tracking-wider text-brand-accent">
+                                  {caso.court ? (
+                                    <span className="text-brand-gold/80 font-medium truncate max-w-[160px]" title={caso.court}>{caso.court}</span>
+                                  ) : (
+                                    <span>Act. {caso.lastUpdate}</span>
+                                  )}
+                                </div>
                               </div>
                             </div>
                           </td>
@@ -939,21 +1032,58 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
                           <td className="px-6 py-5">
                             <StatusBadge status={caso.status} />
                           </td>
-                          <td className="px-6 py-5">
-                            <div className="flex min-w-[260px] items-center gap-3 text-brand-accent">
-                              <ActivityPill icon={Upload} value={getCount(caso.documents)} label="docs" />
-                              <ActivityPill icon={MessageSquare} value={getCount(caso.notes)} label="notas" />
-                              <ActivityPill icon={CalendarClock} value={getCount(caso.importantDates)} label="fechas" />
-                            </div>
+                          <td className="px-6 py-5 max-w-[300px]">
+                            {caso.latestProgress ? (
+                              <div className="space-y-1">
+                                <p className="text-xs text-brand-ivory/90 leading-snug line-clamp-2" title={caso.latestProgress}>
+                                  {caso.latestProgress}
+                                </p>
+                                <div className="flex items-center gap-1.5">
+                                  {caso.isAiUpdated && (
+                                    <span className="inline-flex items-center gap-1 rounded bg-brand-gold/15 px-1.5 py-0.5 text-[8px] font-bold text-brand-gold uppercase tracking-wider" title="Actualizado por la IA automáticamente">
+                                      <Sparkles className="h-2.5 w-2.5" />
+                                      <span>IA</span>
+                                    </span>
+                                  )}
+                                  {caso.hearingLink && (
+                                    <a
+                                      href={caso.hearingLink}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="inline-flex items-center gap-1 rounded bg-brand-gold/10 px-1.5 py-0.5 text-[9px] font-semibold text-brand-gold hover:bg-brand-gold hover:text-brand-black transition-colors"
+                                    >
+                                      <Globe className="h-2.5 w-2.5" />
+                                      <span>Audiencia</span>
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-brand-accent/40 italic">Sin avances registrados</span>
+                            )}
                           </td>
                           <td className="px-6 py-5">
                             {nextDate ? (() => {
                               const countdown = formatCountdown(nextDate.date);
                               return (
-                                <div className="min-w-[210px]">
-                                  <div className="text-xs font-semibold text-brand-ivory">{nextDate.title}</div>
-                                  <div className={`mt-1 text-[10px] uppercase tracking-wider font-bold ${countdown ? toneClass[countdown.tone] : 'text-brand-gold'}`}>
-                                    {countdown ? countdown.text : `${nextDate.date} - ${nextDate.priority}`}
+                                <div className="min-w-[190px] space-y-1">
+                                  <div className="text-xs font-semibold text-brand-ivory truncate max-w-[220px]" title={nextDate.title}>
+                                    {nextDate.title}
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                                      countdown?.tone === 'overdue'
+                                        ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+                                        : countdown?.tone === 'soon'
+                                          ? 'bg-brand-gold/15 text-brand-gold border border-brand-gold/30'
+                                          : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                                    }`}>
+                                      <span className={`h-1.5 w-1.5 rounded-full ${
+                                        countdown?.tone === 'overdue' ? 'bg-red-400 animate-pulse' : countdown?.tone === 'soon' ? 'bg-brand-gold' : 'bg-emerald-400'
+                                      }`} />
+                                      {countdown ? countdown.text : nextDate.date}
+                                    </span>
                                   </div>
                                 </div>
                               );
@@ -1005,7 +1135,7 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
             </div>
           )}
           </>
-        )}
+        ))}
       </div>
 
       {isCreateModalOpen && (
@@ -1015,7 +1145,7 @@ const CaseLibrary = ({ setActiveTab, onOpenCase, userId, focusTab: defaultFocusT
         />
       )}
 
-      {!onboardingDismissed && (
+      {!onboardingDismissed && canCreate && (
         <OnboardingModal
           onDismiss={dismissOnboarding}
           onCreateCase={() => {
@@ -1164,7 +1294,7 @@ const nextDateValue = (caso) => {
   return Number.isNaN(parsed.getTime()) ? null : parsed.getTime();
 };
 
-const formatGreeting = (urgentCount) => {
+const formatGreeting = (urgentCount, totalCases = 0) => {
   const today = new Date();
   const formatted = today.toLocaleDateString('es-PE', {
     weekday: 'long',
@@ -1172,6 +1302,9 @@ const formatGreeting = (urgentCount) => {
     month: 'long',
   });
   const fecha = formatted.charAt(0).toUpperCase() + formatted.slice(1);
+  if (totalCases === 0) {
+    return `${fecha} · Bienvenido a tu despacho. Comienza registrando tu primer expediente.`;
+  }
   if (urgentCount === 0) {
     return `${fecha} · Todo al día, sin plazos urgentes.`;
   }
@@ -1180,13 +1313,13 @@ const formatGreeting = (urgentCount) => {
 };
 
 const TABS = [
-  { id: 'hoy', label: 'Hoy', shortLabel: 'Hoy' },
   { id: 'todos', label: 'Todos' },
-  { id: 'propios', label: 'Mis Expedientes' },
-  { id: 'compartidos', label: 'Compartidos 👥' },
   { id: 'activos', label: 'Activos' },
   { id: 'pendientes', label: 'Pendientes' },
   { id: 'cerrados', label: 'Cerrados' },
+  { id: 'propios', label: 'Mis casos' },
+  { id: 'compartidos', label: 'Compartidos' },
+  { id: 'hoy', label: 'Plazos hoy', isUrgent: true },
 ];
 
 const SORT_OPTIONS = [
@@ -1274,7 +1407,7 @@ const toneClass = {
   normal: 'text-brand-accent',
 };
 
-const CaseCard = ({ caso, isUploading, uploadStatus, onOpen, onUpload, onCycleStatus, isSelected, onToggleSelection, isSelectionMode }) => {
+const CaseCard = ({ caso, isUploading, uploadStatus, onOpen, onUpload, onCycleStatus, canEdit = true, canUpload = true, isSelected, onToggleSelection, isSelectionMode }) => {
   const nextDate = getNextImportantDate(caso.importantDates);
   const countdown = nextDate ? formatCountdown(nextDate.date) : null;
   const hasDocs = Array.isArray(caso.documents) && caso.documents.length > 0;
@@ -1347,10 +1480,11 @@ const CaseCard = ({ caso, isUploading, uploadStatus, onOpen, onUpload, onCycleSt
 
       {/* Estado + IA badge */}
       <div className="flex items-center gap-2 text-[10px]">
-        <StatusBadge status={caso.status} onClick={(e) => onCycleStatus(e, caso)} title="Clic para cambiar de estado" />
+        <StatusBadge status={caso.status} onClick={canEdit ? (e) => onCycleStatus(e, caso) : undefined} title={canEdit ? 'Clic para cambiar de estado' : undefined} />
         {caso.isAiUpdated && (
-          <span className="rounded bg-brand-gold/15 px-1.5 py-0.5 font-bold text-brand-gold uppercase tracking-wider" title="Actualizado por la IA">
-            🤖 IA
+          <span className="inline-flex items-center gap-1 rounded bg-brand-gold/15 px-1.5 py-0.5 font-bold text-brand-gold uppercase tracking-wider" title="Actualizado por la IA">
+            <Sparkles className="h-2.5 w-2.5" />
+            <span>IA</span>
           </span>
         )}
         {caso.hearingLink && (
@@ -1404,6 +1538,11 @@ const CaseCard = ({ caso, isUploading, uploadStatus, onOpen, onUpload, onCycleSt
           <p className="mt-0.5 text-[9px] uppercase tracking-wider text-brand-accent/60">
             Act. {caso.lastUpdate}
           </p>
+          {(caso.metadata?.lastUpdatedByName || caso.metadata?.createdByName) && (
+            <p className="mt-0.5 truncate text-[10px] text-brand-accent/55" title={caso.metadata?.lastUpdatedByEmail || caso.metadata?.createdByEmail || ''}>
+              Por {caso.metadata?.lastUpdatedByName || caso.metadata?.createdByName}
+            </p>
+          )}
         </div>
         {isUploading ? (
           <div className="flex items-center gap-1.5 text-brand-gold">
@@ -1415,20 +1554,22 @@ const CaseCard = ({ caso, isUploading, uploadStatus, onOpen, onUpload, onCycleSt
             {!hasDocs && (
               <span className="h-1.5 w-1.5 rounded-full bg-brand-gold/60" title="Sin documentos" />
             )}
-            <label
-              onClick={(e) => e.stopPropagation()}
-              className="flex cursor-pointer items-center gap-1.5 rounded-md border border-brand-gold/30 bg-brand-gold/10 px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-brand-gold transition-all hover:border-brand-gold/60 hover:bg-brand-gold/20"
-              title="Subir resolución"
-            >
-              <Upload className="h-3 w-3" />
-              <span>Subir</span>
-              <input
-                type="file"
-                accept=".pdf,.doc,.docx,.jpg,.png"
-                onChange={onUpload}
-                className="hidden"
-              />
-            </label>
+            {canUpload && (
+              <label
+                onClick={(e) => e.stopPropagation()}
+                className="flex cursor-pointer items-center gap-1.5 rounded-md border border-brand-gold/30 bg-brand-gold/10 px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-brand-gold transition-all hover:border-brand-gold/60 hover:bg-brand-gold/20"
+                title="Subir resolución"
+              >
+                <Upload className="h-3 w-3" />
+                <span>Subir</span>
+                <input
+                  type="file"
+                  accept=".pdf,.doc,.docx,.jpg,.png"
+                  onChange={onUpload}
+                  className="hidden"
+                />
+              </label>
+            )}
             <ChevronRight className="h-4 w-4 text-brand-accent transition-transform group-hover:translate-x-0.5 group-hover:text-brand-gold" />
           </div>
         )}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import smtplib
@@ -35,6 +36,22 @@ from dotenv import load_dotenv
 from auth import (  # noqa: E402
     CurrentUser,
     current_user,
+    optional_user,
+)
+from firms_service import (  # noqa: E402
+    add_or_update_firm_member,
+    create_case_with_audit,
+    delete_case_with_audit,
+    get_audit_logs,
+    get_case_chats_for_user,
+    get_firm_team_chats,
+    get_super_admin_clients_overview,
+    list_accessible_cases,
+    remove_firm_member,
+    resolve_user_context,
+    set_user_suspension,
+    update_case_with_audit,
+    upsert_firm_by_super_admin,
 )
 
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -127,25 +144,12 @@ _rate_limits = defaultdict(list)
 
 
 def check_rate_limit(user_id: str, limit: int = 15, period: int = 60) -> None:
-    """Valida si un usuario excedió el límite de peticiones (Rate Limit)."""
-    now = time.time()
-    user_requests = _rate_limits[user_id]
-    
-    # Filtrar marcas de tiempo fuera del periodo de gracia
-    active_requests = [t for t in user_requests if now - t < period]
-    _rate_limits[user_id] = active_requests
-    
-    if len(active_requests) >= limit:
-        raise HTTPException(
-            status_code=429,
-            detail="Demasiadas peticiones. Por favor, intenta de nuevo más tarde."
-        )
-    _rate_limits[user_id].append(now)
+    """Sin límites de peticiones (completamente ilimitado)."""
+    return
 
 
-def _validate_file(file: UploadFile, max_size_mb: int = 300) -> None:
-    """Valida la extensión del archivo (whitelist) y su tamaño (máx 300MB)."""
-    # 1. Validar extensión
+def _validate_file(file: UploadFile, max_size_mb: int = 1000) -> None:
+    """Valida la extensión del archivo permitiendo documentos de hasta 1GB."""
     allowed_extensions = {".pdf", ".docx", ".txt", ".md", ".json", ".csv", ".jpg", ".jpeg", ".png", ".webp"}
     filename = (file.filename or "").lower()
     suffix = Path(filename).suffix
@@ -189,6 +193,8 @@ class ChatRequest(BaseModel):
     file_name: str | None = None
     file_type: str | None = None
     file_text: str | None = None
+    provider: str | None = None
+    model: str | None = None
 
 
 class ChatResponse(BaseModel):
@@ -218,6 +224,8 @@ class RawAskRequest(BaseModel):
     history: list[dict[str, str]] | None = None
     file_name: str | None = None
     file_text: str | None = None
+    provider: str | None = None
+    model: str | None = None
 
 
 class RawAskResponse(BaseModel):
@@ -251,8 +259,9 @@ def _extract_text_from_image(content_bytes: bytes, mime_type: str) -> str:
     
     prompt = (
         "Por favor, transcribe de forma precisa todo el texto visible en este documento o imagen. "
-        "Si es una conversación, mantén el formato de diálogo. Si es un documento formal, "
-        "mantén la estructura de párrafos. Responde SOLAMENTE con el texto extraído, sin comentarios adicionales."
+        "Si es una conversación, tabla o documento formal, mantén su estructura. "
+        "Si no contiene texto legible, describe brevemente el contenido visual relevante. "
+        "Responde SOLAMENTE con el contenido extraído, sin comentarios adicionales."
     )
     
     payload = {
@@ -272,7 +281,12 @@ def _extract_text_from_image(content_bytes: bytes, mime_type: str) -> str:
         "Content-Type": "application/json",
     }
     
-    vision_models = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-1.5-flash"]
+    vision_models = [
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-flash-lite-latest",
+        "gemini-flash-latest",
+    ]
     last_err = ""
 
     for model_name in vision_models:
@@ -285,11 +299,12 @@ def _extract_text_from_image(content_bytes: bytes, mime_type: str) -> str:
                 data = response.json()
                 candidates = data.get("candidates") or []
                 if candidates:
-                    parts = candidates[0].get("content", {}).get("parts", [{}])
-                    if parts and "text" in parts[0]:
-                        extracted = parts[0]["text"].strip()
-                        if extracted:
-                            return extracted
+                    parts = candidates[0].get("content", {}).get("parts", [])
+                    extracted = "".join(
+                        p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")
+                    ).strip()
+                    if extracted:
+                        return extracted
             else:
                 last_err = f"Gemini Vision {response.status_code}: {response.text}"
         except Exception as e:
@@ -322,16 +337,16 @@ def _read_text_from_upload(upload: UploadFile) -> str:
         text = ""
         try:
             with pdfplumber.open(io.BytesIO(content)) as pdf:
-                pages = [page.extract_text() or "" for page in pdf.pages[:25]]
+                pages = [page.extract_text() or "" for page in pdf.pages]
             text = "\n\n".join(part.strip() for part in pages if part.strip()).strip()
         except Exception as e:
             print(f"pdfplumber exception: {e}")
 
-        # Si pdfplumber extrajo suficiente texto nativo, lo usamos
-        if len(text) > 50:
-            return text
-            
-        # 2. Si no hay suficiente texto nativo, intentamos Gemini Vision OCR
+        # Si pdfplumber extrajo texto nativo, lo usamos directamente
+        if len(text.strip()) > 5:
+            return text.strip()
+
+        # 2. Si no hay suficiente texto nativo, intentamos OCR
         try:
             ocr_text = _extract_text_from_image(content, "application/pdf")
             if ocr_text:
@@ -339,11 +354,11 @@ def _read_text_from_upload(upload: UploadFile) -> str:
         except Exception as e:
             print(f"Gemini PDF Vision exception: {e}")
 
-        # Si el OCR falló pero pdfplumber obtuvo ALGO de texto, devolvemos lo que obtuvo
-        if text:
-            return text
+        # Si el OCR falló pero pdfplumber obtuvo algo de texto, devolvemos lo que obtuvo
+        if text.strip():
+            return text.strip()
 
-        raise RuntimeError("No se pudo extraer texto del PDF (ni por texto directo ni por OCR).")
+        return "[Aviso: Este documento PDF parece ser un escaneo o imagen sin capa de texto seleccionable.]"
 
     if filename.endswith(".docx") or content_type in {
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -422,33 +437,98 @@ async def _ask_gemini(
     history: list[dict[str, str]] | None = None,
     file_name: str | None = None,
     file_text: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
 ) -> str:
-    """Llama a Groq (OpenAI-compatible) usando GROQ_API_KEY."""
+    """Llama a Groq o Bluesminds (OpenAI-compatible) según el proveedor seleccionado."""
     import httpx
     from typing import Any
 
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key:
-        raise RuntimeError("GROQ_API_KEY no esta configurada en el backend.")
+    selected_provider = (provider or "").lower().strip()
+    selected_model = (model or "").lower().strip()
+    
+    is_deepseek_pro = (
+        selected_provider in ("deepseek-pro", "deepseek_pro")
+        or "deepseek-v4-pro" in selected_model
+        or "deepseek-pro" in selected_model
+        or "deepseek-reasoner" in selected_model
+    )
+    is_deepseek_flash = (
+        selected_provider in ("deepseek-flash", "deepseek_flash")
+        or (selected_provider == "deepseek" and not is_deepseek_pro)
+        or "deepseek-flash" in selected_model
+        or "deepseek-chat" in selected_model
+    )
+    is_bluesminds = selected_provider == "bluesminds" or ("nemotron" in selected_model or "bluesminds" in selected_model)
 
-    model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-    url = "https://api.groq.com/openai/v1/chat/completions"
+    deepseek_key = os.getenv("DEEPSEEK_API_KEY")
+    deepseek_url = f"{os.getenv('DEEPSEEK_BASE_URL', 'https://api.deepseek.com').rstrip('/')}/chat/completions"
 
+    bluesminds_key = os.getenv("BLUESMINDS_API_KEY")
+    bluesminds_url = f"{os.getenv('BLUESMINDS_BASE_URL', 'https://api.bluesminds.com/v1').rstrip('/')}/chat/completions"
+    
+    groq_key = os.getenv("GROQ_API_KEY")
+    groq_url = "https://api.groq.com/openai/v1/chat/completions"
+
+    # Inyección del archivo completo sin cortes restrictivos
     if file_text and file_text.strip():
-        max_file_chars = 10000
-        truncated = file_text.strip()
-        if len(truncated) > max_file_chars:
-            truncated = truncated[:max_file_chars] + "\n\n[...texto truncado por limite de contexto...]"
+        max_file_chars = 3000000  # Soporta expedientes completos de cientos de páginas
+        clean_file = file_text.strip()
+        if len(clean_file) > max_file_chars:
+            clean_file = clean_file[:max_file_chars] + "\n\n[...texto truncado al límite de 3,000,000 de caracteres...]"
         file_block = (
             f"Archivo adjunto: {file_name or 'documento'}\n"
             f"--- INICIO DEL ARCHIVO ---\n"
-            f"{truncated}\n"
+            f"{clean_file}\n"
             f"--- FIN DEL ARCHIVO ---\n\n"
         )
         prompt_text = file_block + prompt_text
 
-    if len(prompt_text) > 12000:
-        prompt_text = prompt_text[:12000] + "\n\n[...texto truncado para procesar respuesta...]"
+    if len(prompt_text) > 3500000:
+        prompt_text = prompt_text[:3500000]
+
+    # Construir lista de intentos ordenados (con límites ampliados)
+    attempts: list[dict[str, Any]] = []
+    if is_deepseek_pro:
+        # Pago avanzado (DeepSeek V4 Pro)
+        if deepseek_key:
+            attempts.append({"name": "DeepSeek V4 Pro", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-v4-pro", "max_tokens": 8192, "timeout": 90})
+            attempts.append({"name": "DeepSeek Flash", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-flash", "max_tokens": 8192, "timeout": 60})
+        if groq_key:
+            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 4096, "timeout": 45})
+        if bluesminds_key:
+            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 4096, "timeout": 60})
+    elif is_deepseek_flash:
+        # Pago medio (DeepSeek Flash)
+        if deepseek_key:
+            attempts.append({"name": "DeepSeek Flash", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-flash", "max_tokens": 8192, "timeout": 60})
+            attempts.append({"name": "DeepSeek V4 Pro", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-v4-pro", "max_tokens": 8192, "timeout": 90})
+        if groq_key:
+            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 4096, "timeout": 45})
+        if bluesminds_key:
+            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 4096, "timeout": 60})
+    elif is_bluesminds:
+        # Gratis medio (Bluesminds)
+        if bluesminds_key:
+            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 4096, "timeout": 60})
+            attempts.append({"name": "Bluesminds Nano Reasoning", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "max_tokens": 4096, "timeout": 45})
+        if groq_key:
+            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 4096, "timeout": 45})
+        if deepseek_key:
+            attempts.append({"name": "DeepSeek Flash", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-flash", "max_tokens": 8192, "timeout": 60})
+    else:
+        # Gratis bajo (Groq)
+        if groq_key:
+            attempts.append({"name": "Groq GPT-OSS 120B", "url": groq_url, "key": groq_key, "model": "openai/gpt-oss-120b", "max_tokens": 4096, "timeout": 45})
+            attempts.append({"name": "Groq Qwen 27B", "url": groq_url, "key": groq_key, "model": "qwen/qwen3.8-27b", "max_tokens": 4096, "timeout": 45})
+        if bluesminds_key:
+            attempts.append({"name": "Bluesminds Nemotron 550B", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-ultra-550b-a55b", "max_tokens": 4096, "timeout": 60})
+            attempts.append({"name": "Bluesminds Nano Reasoning", "url": bluesminds_url, "key": bluesminds_key, "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "max_tokens": 4096, "timeout": 45})
+        if deepseek_key:
+            attempts.append({"name": "DeepSeek Flash", "url": deepseek_url, "key": deepseek_key, "model": "deepseek-flash", "max_tokens": 8192, "timeout": 60})
+
+    if not attempts:
+        raise RuntimeError("No hay proveedores de IA configurados (se requiere GROQ_API_KEY, BLUESMINDS_API_KEY o DEEPSEEK_API_KEY).")
 
     messages: list[dict[str, str]] = []
     if system_prompt and system_prompt.strip():
@@ -464,51 +544,61 @@ async def _ask_gemini(
 
     messages.append({"role": "user", "content": prompt_text})
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-
-    models_to_try = [model, "qwen/qwen3.8-27b", "allam-2-7b"]
     last_error_text = ""
-    
-    for current_model in models_to_try:
+    for attempt in attempts:
+        attempt_name = attempt["name"]
+        target_url = attempt["url"]
+        api_key = attempt["key"]
+        current_model = attempt["model"]
+        target_max_tokens = min(max_output_tokens, attempt.get("max_tokens", 2500))
+
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+
         payload: dict[str, Any] = {
             "model": current_model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": min(max_output_tokens, 2048),
+            "max_tokens": target_max_tokens,
             "top_p": 0.9,
         }
         if response_json:
             payload["response_format"] = {"type": "json_object"}
 
         try:
-            async with httpx.AsyncClient(timeout=90) as client:
-                response = await client.post(url, json=payload, headers=headers)
+            async with httpx.AsyncClient(timeout=attempt.get("timeout", 30)) as client:
+                response = await client.post(target_url, json=payload, headers=headers)
 
             if response.status_code == 200:
                 data = response.json()
                 choices = data.get("choices") or []
                 if not choices:
-                    raise RuntimeError(f"Groq devolvio respuesta vacia: {data}")
-                extracted = (choices[0].get("message") or {}).get("content") or ""
+                    raise RuntimeError(f"{attempt_name} devolvió respuesta vacía: {data}")
+                msg_obj = choices[0].get("message") or {}
+                extracted = msg_obj.get("content") or ""
+                if not extracted:
+                    extracted = msg_obj.get("reasoning_content") or ""
                 extracted = extracted.strip()
                 if not extracted:
-                    raise RuntimeError("Groq devolvio contenido vacio")
+                    raise RuntimeError(f"{attempt_name} devolvió contenido vacío")
                 return extracted
-            elif response.status_code in (413, 429, 404, 503):
+            elif response.status_code in (413, 429, 404, 503, 504, 410, 502):
                 last_error_text = response.text
-                print(f"Groq {response.status_code} con {current_model}. Intentando fallback...")
+                print(f"Fallback desde {attempt_name} ({response.status_code}): {last_error_text[:200]}")
                 continue
             else:
-                raise RuntimeError(f"Error {response.status_code} de Groq: {response.text}")
-        except httpx.RequestError as e:
+                last_error_text = f"HTTP {response.status_code}: {response.text[:200]}"
+                print(f"Error en {attempt_name}: {last_error_text}")
+                continue
+        except Exception as e:
             last_error_text = str(e)
-            print(f"Error de conexion con {current_model}: {e}")
+            print(f"Excepción llamando a {attempt_name}: {e}")
             continue
 
-    raise RuntimeError(f"Todos los modelos fallaron. Ultimo error: {last_error_text}")
+    raise RuntimeError(f"Todos los modelos fallaron. Último error: {last_error_text}")
+
 
 
 def _build_file_generation_prompt(payload: GenerateFileRequest) -> str:
@@ -761,7 +851,7 @@ def _map_seccion_to_category(seccion: str, title: str) -> str:
 async def elperuano_search(
     q: str = "",
     pageSize: int = 10,
-    _: CurrentUser = Depends(current_user),
+    _: Optional[CurrentUser] = Depends(optional_user),
 ) -> dict[str, Any]:
     """Proxy que consulta el buscador publico de El Peruano desde el servidor.
 
@@ -1048,15 +1138,16 @@ def send_email_alert(
 @app.post("/upload")
 def upload_file(
     file: UploadFile = File(...),
-    user: CurrentUser = Depends(current_user),
+    user: Optional[CurrentUser] = Depends(optional_user),
 ) -> dict[str, str]:
-    check_rate_limit(user.user_id, limit=20, period=60)
+    user_id = user.user_id if user else "guest"
+    check_rate_limit(user_id, limit=30, period=60)
     try:
         _validate_file(file)
         extracted_text = _read_text_from_upload(file)
     except Exception as e:
         print(f"Error processing file in upload_file: {e}")
-        raise HTTPException(status_code=500, detail=f"Error OCR: {e}")
+        raise HTTPException(status_code=500, detail=f"Error procesando documento: {e}")
 
     return {
         "file_name": file.filename or "",
@@ -1132,10 +1223,11 @@ async def process_url(
 @app.post("/ai/raw", response_model=RawAskResponse)
 async def ai_raw(
     payload: RawAskRequest,
-    user: CurrentUser = Depends(current_user),
+    user: Optional[CurrentUser] = Depends(optional_user),
 ) -> RawAskResponse:
-    """Pasa un prompt completo a Gemini sin template del backend. Usado por el frontend."""
-    check_rate_limit(user.user_id, limit=15, period=60)
+    """Pasa un prompt completo a la IA con selección de modelo/proveedor."""
+    user_id = user.user_id if user else "guest"
+    check_rate_limit(user_id, limit=30, period=60)
     try:
         text = await _ask_gemini(
             payload.prompt,
@@ -1146,11 +1238,54 @@ async def ai_raw(
             history=payload.history,
             file_name=payload.file_name,
             file_text=payload.file_text,
+            provider=payload.provider,
+            model=payload.model,
         )
     except Exception as error:
-        print(f"Error calling Groq in ai_raw: {error}")
+        print(f"Error calling AI in ai_raw: {error}")
         raise HTTPException(status_code=502, detail=f"No se pudo procesar con la IA: {str(error)}")
     return RawAskResponse(text=text)
+
+
+@app.get("/ai/models")
+def get_ai_models() -> dict[str, Any]:
+    """Retorna los modelos disponibles para selección en la interfaz."""
+    return {
+        "models": [
+            {
+                "id": "groq",
+                "name": "Gratis bajo",
+                "provider": "groq",
+                "model": "openai/gpt-oss-120b",
+                "badge": "Bajo",
+                "description": "Respuestas rápidas para redacción y consultas ágiles."
+            },
+            {
+                "id": "bluesminds",
+                "name": "Gratis medio",
+                "provider": "bluesminds",
+                "model": "nvidia/nemotron-3-ultra-550b-a55b",
+                "badge": "Medio",
+                "description": "Análisis profundo para expedientes y doctrina extensa."
+            },
+            {
+                "id": "deepseek-flash",
+                "name": "Pago medio",
+                "provider": "deepseek-flash",
+                "model": "deepseek-flash",
+                "badge": "Pago",
+                "description": "Alta velocidad y precisión con ventana de 1M de tokens."
+            },
+            {
+                "id": "deepseek-pro",
+                "name": "Pago avanzado",
+                "provider": "deepseek-pro",
+                "model": "deepseek-v4-pro",
+                "badge": "Avanzado",
+                "description": "Máxima capacidad de razonamiento legal y análisis complejo."
+            }
+        ]
+    }
 
 
 @app.post("/chat", response_model=ChatResponse)
@@ -1256,3 +1391,329 @@ async def generate_file(
     }
 
     return StreamingResponse(io.BytesIO(file_bytes), media_type=media_type, headers=headers)
+
+
+# =============================================================================
+# Sincronización en la Nube (Supabase Cloud Storage)
+# Agentes Base, Planes, Asignaciones, Documentos Doctrinales y Fotos/Avatares
+# =============================================================================
+
+import uuid as _uuid
+from PIL import Image as _PILImage
+
+
+def _get_supabase_config() -> tuple[str, str]:
+    url = os.getenv("SUPABASE_URL", "").rstrip("/")
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+    return url, key
+
+
+async def _save_cloud_json(path: str, data: Any) -> str:
+    url, key = _get_supabase_config()
+    if not url or not key:
+        raise HTTPException(500, "Supabase no configurado en backend")
+    payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    target = f"{url}/storage/v1/object/case-documents/{path.lstrip('/')}"
+    headers = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "cache-control": "no-cache, max-age=0",
+        "x-upsert": "true",
+    }
+    async with httpx.AsyncClient(timeout=25) as client:
+        resp = await client.post(target, headers=headers, content=payload)
+        if resp.status_code not in (200, 201):
+            resp = await client.put(target, headers=headers, content=payload)
+            if resp.status_code not in (200, 201):
+                raise HTTPException(resp.status_code, f"Error al guardar en Supabase: {resp.text}")
+    return f"{url}/storage/v1/object/public/case-documents/{path.lstrip('/')}"
+
+
+async def _read_cloud_json(path: str) -> Any | None:
+    url, key = _get_supabase_config()
+    if not url:
+        return None
+    clean_path = path.lstrip("/")
+    bust = time.time_ns()
+    async with httpx.AsyncClient(timeout=15) as client:
+        if key:
+            try:
+                auth_url = f"{url}/storage/v1/object/authenticated/case-documents/{clean_path}?t={bust}"
+                resp = await client.get(
+                    auth_url,
+                    headers={
+                        "apikey": key,
+                        "Authorization": f"Bearer {key}",
+                        "Cache-Control": "no-cache",
+                    },
+                )
+                if resp.status_code == 200:
+                    return resp.json()
+            except Exception:
+                pass
+        try:
+            public_url = f"{url}/storage/v1/object/public/case-documents/{clean_path}?t={bust}"
+            resp = await client.get(public_url, headers={"Cache-Control": "no-cache"})
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception:
+            return None
+    return None
+
+
+@app.get("/system/base-agents")
+async def get_system_base_agents():
+    data = await _read_cloud_json("system/base_agents.json")
+    return {"ok": True, "agents": data if isinstance(data, list) else None}
+
+
+@app.post("/system/base-agents")
+async def save_system_base_agents(payload: dict[str, Any]):
+    agents = payload.get("agents")
+    if not isinstance(agents, list):
+        raise HTTPException(400, "Se esperaba un array de agentes")
+    public_url = await _save_cloud_json("system/base_agents.json", agents)
+    return {"ok": True, "url": public_url, "count": len(agents)}
+
+
+@app.get("/system/plans")
+async def get_system_plans():
+    data = await _read_cloud_json("system/subscription_plans.json")
+    return {"ok": True, "plans": data if isinstance(data, list) else None}
+
+
+@app.post("/system/plans")
+async def save_system_plans(payload: dict[str, Any]):
+    plans = payload.get("plans")
+    if not isinstance(plans, list):
+        raise HTTPException(400, "Se esperaba un array de planes")
+    public_url = await _save_cloud_json("system/subscription_plans.json", plans)
+    return {"ok": True, "url": public_url, "count": len(plans)}
+
+
+@app.get("/system/user-plans")
+async def get_system_user_plans():
+    data = await _read_cloud_json("system/user_plans.json")
+    return {"ok": True, "assignments": data if isinstance(data, dict) else {}}
+
+
+@app.post("/system/user-plans")
+async def save_system_user_plans(payload: dict[str, Any]):
+    assignments = payload.get("assignments")
+    if not isinstance(assignments, dict):
+        raise HTTPException(400, "Se esperaba un diccionario de asignaciones")
+    public_url = await _save_cloud_json("system/user_plans.json", assignments)
+    return {"ok": True, "url": public_url}
+
+
+@app.get("/system/knowledge/{assistant_id}")
+async def get_system_knowledge(assistant_id: str):
+    clean_id = assistant_id.strip()
+    data = await _read_cloud_json(f"system/knowledge/{clean_id}.json")
+    return {"ok": True, "documents": data if isinstance(data, list) else []}
+
+
+@app.post("/system/knowledge/{assistant_id}")
+async def save_system_knowledge(assistant_id: str, payload: dict[str, Any]):
+    clean_id = assistant_id.strip()
+    documents = payload.get("documents")
+    if not isinstance(documents, list):
+        raise HTTPException(400, "Se esperaba un array de documentos")
+    public_url = await _save_cloud_json(f"system/knowledge/{clean_id}.json", documents)
+    return {"ok": True, "url": public_url, "count": len(documents)}
+
+
+@app.post("/upload-avatar")
+async def upload_avatar_endpoint(file: UploadFile = File(...)):
+    url, key = _get_supabase_config()
+    if not url or not key:
+        raise HTTPException(500, "Supabase no configurado en backend")
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(400, "Archivo vacío")
+
+    try:
+        image = _PILImage.open(io.BytesIO(raw_bytes))
+        image = image.convert("RGB")
+        image.thumbnail((320, 320))
+        out_buf = io.BytesIO()
+        image.save(out_buf, format="WEBP", quality=85)
+        optimized_bytes = out_buf.getvalue()
+    except Exception:
+        optimized_bytes = raw_bytes
+
+    file_name = f"avatar_{_uuid.uuid4().hex[:14]}.webp"
+    target = f"{url}/storage/v1/object/case-documents/assistant-avatars/{file_name}"
+    headers = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "image/webp",
+        "x-upsert": "true",
+    }
+    async with httpx.AsyncClient(timeout=25) as client:
+        resp = await client.post(target, headers=headers, content=optimized_bytes)
+        if resp.status_code not in (200, 201):
+            resp = await client.put(target, headers=headers, content=optimized_bytes)
+            if resp.status_code not in (200, 201):
+                raise HTTPException(resp.status_code, f"Error subiendo avatar a Supabase: {resp.text}")
+
+    public_url = f"{url}/storage/v1/object/public/case-documents/assistant-avatars/{file_name}"
+    return {"ok": True, "publicUrl": public_url}
+
+
+# =============================================================================
+# Roles Multi-Estudio, Clientes Super Admin, Expedientes con Auditoría y Chats
+# =============================================================================
+
+@app.get("/auth/context")
+async def auth_context(user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    ctx_out = {k: v for k, v in ctx.items() if k != "rawFirm"}
+    return {"ok": True, **ctx_out}
+
+
+@app.get("/admin/clients")
+async def admin_clients_overview(user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    data = await get_super_admin_clients_overview(ctx)
+    return {"ok": True, **data}
+
+
+@app.post("/admin/firms")
+async def admin_upsert_firm(
+    payload: dict[str, Any],
+    user: CurrentUser = Depends(current_user),
+) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    result = await upsert_firm_by_super_admin(ctx, payload)
+    return {"ok": True, **result}
+
+
+@app.post("/admin/users/suspend")
+async def admin_toggle_suspend(
+    payload: dict[str, Any],
+    user: CurrentUser = Depends(current_user),
+) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    email = str(payload.get("email") or "").strip()
+    if not email:
+        raise HTTPException(400, "Correo requerido")
+    res = await set_user_suspension(ctx, email, bool(payload.get("suspended", True)))
+    return {"ok": True, "status": res}
+
+
+@app.get("/firm/info")
+async def get_firm_info(user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    if not ctx["isSuperAdmin"] and ctx["role"] != "firm_admin":
+        raise HTTPException(403, "Solo el administrador principal del estudio puede ver esta configuración.")
+    return {
+        "ok": True,
+        "firm": ctx["firm"],
+        "seatLimit": ctx["seatLimit"],
+        "seatCount": ctx["seatCount"],
+        "effectivePlan": ctx["effectivePlan"],
+    }
+
+
+@app.post("/firm/members")
+async def firm_save_member(
+    payload: dict[str, Any],
+    user: CurrentUser = Depends(current_user),
+) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    result = await add_or_update_firm_member(ctx, payload, target_firm_id=payload.get("firmId"))
+    return {"ok": True, **result}
+
+
+@app.delete("/firm/members/{member_email}")
+async def firm_delete_member(
+    member_email: str,
+    firm_id: str | None = None,
+    user: CurrentUser = Depends(current_user),
+) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    firm = await remove_firm_member(ctx, member_email, target_firm_id=firm_id)
+    return {"ok": True, "firm": firm}
+
+
+@app.get("/firm/audit")
+async def firm_audit_logs(
+    case_id: str | None = None,
+    actor_email: str | None = None,
+    limit: int = 250,
+    user: CurrentUser = Depends(current_user),
+) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    if not ctx["isSuperAdmin"] and ctx["role"] != "firm_admin" and not case_id:
+        raise HTTPException(403, "Solo el administrador del estudio puede ver la bitácora completa del equipo.")
+    entries = await get_audit_logs(ctx, case_id=case_id, actor_email=actor_email, limit=limit)
+    return {"ok": True, "entries": entries}
+
+
+@app.get("/firm/chats")
+async def firm_team_chats(
+    member_email: str | None = None,
+    case_id: str | None = None,
+    firm_id: str | None = None,
+    user: CurrentUser = Depends(current_user),
+) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    data = await get_firm_team_chats(
+        ctx,
+        member_email=member_email,
+        case_id=case_id,
+        target_firm_id=firm_id,
+    )
+    return {"ok": True, **data}
+
+
+@app.get("/cases")
+async def api_list_cases(user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    cases = await list_accessible_cases(ctx)
+    return {"ok": True, "cases": cases}
+
+
+@app.post("/cases")
+async def api_create_case(
+    payload: dict[str, Any],
+    user: CurrentUser = Depends(current_user),
+) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    created = await create_case_with_audit(ctx, payload)
+    return {"ok": True, "case": created}
+
+
+@app.patch("/cases/{case_id}")
+async def api_update_case(
+    case_id: str,
+    payload: dict[str, Any],
+    user: CurrentUser = Depends(current_user),
+) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    updated = await update_case_with_audit(ctx, case_id, payload)
+    return {"ok": True, "case": updated}
+
+
+@app.delete("/cases/{case_id}")
+async def api_delete_case(
+    case_id: str,
+    user: CurrentUser = Depends(current_user),
+) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    await delete_case_with_audit(ctx, case_id)
+    return {"ok": True}
+
+
+@app.get("/cases/{case_id}/chats")
+async def api_get_case_chats(
+    case_id: str,
+    user: CurrentUser = Depends(current_user),
+) -> dict[str, Any]:
+    ctx = await resolve_user_context(user)
+    messages = await get_case_chats_for_user(ctx, case_id)
+    return {"ok": True, "messages": messages}
+
+
