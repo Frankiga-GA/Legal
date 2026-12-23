@@ -7,7 +7,7 @@
 // 2. "Cerebro del Agente" retráctil a la derecha para documentos base / doctrina
 // =============================================================================
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bot,
@@ -74,6 +74,7 @@ import { uploadDocumentToBackend } from '../services/documentBackendService';
 import AiMessage from './AiMessage';
 import ChatDraftEditor from './ChatDraftEditor';
 import AssistantTemplatePicker from './AssistantTemplatePicker';
+const OriginalPdfEditor = lazy(() => import('./OriginalPdfEditor'));
 import CitationPanel from './CitationPanel';
 import { collectCitations } from '../utils/citationParser';
 import { friendlyError } from '../utils/errors';
@@ -334,7 +335,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
       return;
     }
     const fileContext = attachedFile && attachedFile.status === 'ready'
-      ? { fileName: attachedFile.name, fileText: attachedFile.text, isImage: attachedFile.isImage }
+      ? { fileName: attachedFile.name, fileText: attachedFile.text, isImage: attachedFile.isImage, originalFile: attachedFile.originalFile }
       : null;
     const rawQuestion = input.trim();
     const writingTemplate = selectedWritingTemplate;
@@ -409,7 +410,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
       setMessages((prev) =>
         prev.map((m) =>
           m.pending && m.pendingId === pendingId
-            ? { role: 'ai', content: text, agentSources: agentDocSources }
+            ? { role: 'ai', content: text, agentSources: agentDocSources, originalPdf: referenceFile?.originalFile }
             : m
         )
       );
@@ -457,6 +458,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
       const text = String(response?.extracted_text || '').trim();
       setAttachedFile({
         name: file.name,
+        originalFile: file.type === 'application/pdf' || /\.pdf$/i.test(file.name) ? file : null,
         text,
         status: text ? 'ready' : 'empty',
         previewUrl,
@@ -766,6 +768,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
                       content={message.content}
                       pending={message.pending}
                       agentSources={message.agentSources}
+                      originalPdf={message.originalPdf}
                       assistant={activeAssistant}
                       provider={selectedProvider}
                       model={getModelForProvider(selectedProvider)}
@@ -1684,6 +1687,7 @@ const ChatFooter = ({
 // SUB-COMPONENTE: Attachment Chip
 // =============================================================================
 const AttachmentChip = ({ attachedFile, onRemove }) => {
+  const [pdfOpen, setPdfOpen] = useState(false);
   if (!attachedFile) return null;
   return (
     <div className="mb-2 flex items-center gap-2.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-xs text-brand-ivory">
@@ -1697,6 +1701,11 @@ const AttachmentChip = ({ attachedFile, onRemove }) => {
         <FileText className="h-3.5 w-3.5 text-brand-gold shrink-0" />
       )}
       <span className="truncate max-w-[200px]">{attachedFile.name}</span>
+      {attachedFile.originalFile && <button type="button" onClick={() => setPdfOpen(true)}
+        className="shrink-0 rounded border border-brand-gray px-2 py-1 text-brand-gold">Editar PDF</button>}
+      {pdfOpen && attachedFile.originalFile && <Suspense fallback={<span>Cargando…</span>}>
+        <OriginalPdfEditor file={attachedFile.originalFile} onClose={() => setPdfOpen(false)} />
+      </Suspense>}
       {attachedFile.status === 'uploading' && (
         <span className="text-[10px] text-brand-accent animate-pulse">leyendo...</span>
       )}
@@ -1723,9 +1732,10 @@ const AttachmentChip = ({ attachedFile, onRemove }) => {
 // =============================================================================
 // SUB-COMPONENTE: Message Bubble
 // =============================================================================
-const MessageBubble = ({ role, content, pending, agentSources, assistant, provider, model, onEdit, onDelete }) => {
+const MessageBubble = ({ role, content, pending, agentSources, assistant, provider, model, originalPdf, onEdit, onDelete }) => {
   const isUser = role === 'user';
   const [draftOpen, setDraftOpen] = useState(false);
+  const [pdfOpen, setPdfOpen] = useState(false);
   const [draftText, setDraftText] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState(content);
@@ -1862,6 +1872,13 @@ const MessageBubble = ({ role, content, pending, agentSources, assistant, provid
           ) : !isUser ? (
             <>
               <AiMessage content={content} author="ai" />
+              {originalPdf && <button type="button" onClick={() => setPdfOpen(true)}
+                className="mt-3 mr-2 inline-flex items-center gap-1.5 rounded-lg border border-brand-gold/40 px-2.5 py-1.5 text-xs text-brand-gold">
+                <FileText className="h-3.5 w-3.5" /> Editar PDF original
+              </button>}
+              {pdfOpen && <Suspense fallback={<span>Cargando editor PDF…</span>}>
+                <OriginalPdfEditor file={originalPdf} provider={provider} model={model} onClose={() => setPdfOpen(false)} />
+              </Suspense>}
               {content && (
                 <button type="button" onClick={() => setDraftOpen(true)}
                   className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-brand-gray px-2.5 py-1.5 text-xs text-brand-accent hover:text-brand-ivory">
