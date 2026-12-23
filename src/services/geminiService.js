@@ -8,7 +8,8 @@
 // =============================================================================
 
 import { isSupabaseConfigured, supabase } from '../utils/supabase';
-import { prepareAttachment, retrieveDocumentFragments } from './documentRetrieval';
+import { prepareAttachment } from './documentRetrieval';
+import { buildCaseEvidence } from './caseDocumentReview';
 
 // Control de peticion activa. Al iniciar una nueva, se aborta la anterior
 // automaticamente. Cada componente llama a abortActiveRequest() al
@@ -298,11 +299,7 @@ export const cleanAssistantText = (text = '') => {
 };
 
 const buildCaseContext = ({ caseData, documents, notes, importantDates, officialReferences, query }) => {
-  const docs = documents || [];
-  const totalChars = docs.reduce((total, doc) => total + String(doc.content || doc.excerpt || '').length, 0);
-  const fragments = totalChars > 4800
-    ? retrieveDocumentFragments(docs.map((doc) => ({ name: doc.name, extractedText: doc.content || doc.excerpt })), query, 4800)
-    : null;
+  const clip = (value, max = 500) => String(value || '').slice(0, max);
   return ({
   expediente: {
     id: caseData.id,
@@ -313,44 +310,38 @@ const buildCaseContext = ({ caseData, documents, notes, importantDates, official
     especialista: caseData.specialist,
     materia: caseData.type,
     estado: caseData.status,
-    resumen: caseData.summary || 'Sin resumen registrado.',
+    resumen: clip(caseData.summary || 'Sin resumen registrado.', 600),
     ultimaActualizacion: caseData.lastUpdate,
   },
-  documentos: docs.map((doc, index) => ({
-    nombre: doc.name,
-    fecha: doc.date,
-    tipo: doc.type,
-    tamano: doc.size,
-    contenido: fragments ? fragments.filter((part) => part.docIndex === index).map((part) => part.content).join('\n\n') || undefined : doc.content || doc.excerpt,
-  })),
-  alcanceDocumental: fragments ? 'Solo se incluyen fragmentos relacionados. No afirmes haber revisado todos los documentos íntegramente.' : undefined,
-  notas: notes.map((note) => ({
-    texto: note.text,
-    autor: note.author,
+  documentos: buildCaseEvidence(documents, query),
+  notas: (notes || []).slice(-6).map((note) => ({
+    texto: clip(note.text, 300),
+    autor: clip(note.author, 80),
     fecha: note.date,
   })),
-  vencimientos: importantDates.map((item) => ({
-    titulo: item.title,
+  vencimientos: (importantDates || []).slice(0, 12).map((item) => ({
+    titulo: clip(item.title, 160),
     fecha: item.date,
     prioridad: item.priority,
     estado: item.status,
   })),
-  normasVinculadas: officialReferences.map((item) => ({
-    titulo: item.title,
+  normasVinculadas: (officialReferences || []).slice(0, 5).map((item) => ({
+    titulo: clip(item.title, 200),
     fuente: item.source,
     entidad: item.entity,
     tipo: item.type,
     materia: item.category,
     fecha: item.date,
-    impacto: item.impact,
+    impacto: clip(item.impact, 250),
     url: item.url,
   })),
+  aviso: 'Se muestran notas, fechas y referencias seleccionadas. Para una revisión completa usa Revisión por partes.',
   });
 };
 
 const buildPrompt = (question, context) => `
 CONTEXTO DEL EXPEDIENTE:
-${JSON.stringify(context, null, 2)}
+${JSON.stringify(context)}
 
 ${CITATION_RULES}
 

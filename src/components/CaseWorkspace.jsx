@@ -59,6 +59,8 @@ import { buildKnowledgeContext, fetchKnowledgeFromSupabase } from '../services/a
 import { fetchAuditLogs, getCachedRoleContext, hasCasePermission } from '../services/orgService';
 import ShareCaseModal from './ShareCaseModal';
 import CreateCaseModal from './CreateCaseModal';
+import CaseDocumentReview from './CaseDocumentReview';
+import { buildReviewParts } from '../services/caseDocumentReview';
 
 const CaseWorkspace = ({ caseId, onClose, session, roleContext = null }) => {
   const [caseData, setCaseData] = useState(null);
@@ -135,6 +137,7 @@ const CaseWorkspace = ({ caseId, onClose, session, roleContext = null }) => {
   const [aiError, setAiError] = useState(null);
   const [mobileAiOpen, setMobileAiOpen] = useState(false);
   const [previewDoc, setPreviewDoc] = useState(null);
+  const [showDocumentReview, setShowDocumentReview] = useState(false);
   const [isAiThinking, setIsAiThinking] = useState(false);
   const [aiMessages, setAiMessages] = useState([]);
   const [citationPanelOpen, setCitationPanelOpen] = useState(false);
@@ -280,6 +283,22 @@ const CaseWorkspace = ({ caseId, onClose, session, roleContext = null }) => {
       toast.error('Error interno al guardar los cambios.');
       return false;
     }
+  };
+
+  const saveDocumentReview = async (documentId, version, partId, review) => {
+    const { cases } = await loadCases();
+    const latest = cases.find((item) => item.id === caseData.id);
+    if (!latest) return false;
+    const latestDocs = Array.isArray(latest.documents) ? latest.documents : [];
+    const target = latestDocs.find((doc) => doc.id === documentId);
+    if (!target || buildReviewParts(target.content).version !== version) return false;
+    const updated = latestDocs.map((doc) => {
+      if (doc.id !== documentId) return doc;
+      const existing = Object.fromEntries(Object.entries(doc.reviewParts || {})
+        .filter(([key]) => key.startsWith(version + ':')));
+      return { ...doc, reviewParts: { ...existing, [partId]: review } };
+    });
+    return handleUpdate({ documents: updated });
   };
 
   const syncCalendar = async (allCases) => {
@@ -901,6 +920,13 @@ const CaseWorkspace = ({ caseId, onClose, session, roleContext = null }) => {
                     </>
                   )}
                 </div>
+                {!showDocumentReview && <button type="button" onClick={() => setShowDocumentReview(true)}
+                  className="rounded-lg border border-brand-gold/40 px-4 py-2 text-xs font-bold text-brand-gold">
+                  Revisión por partes
+                </button>}
+                {showDocumentReview && <CaseDocumentReview documents={documents}
+                  canSave={canEditCases || canUploadDocs} onSaveReview={saveDocumentReview}
+                  onClose={() => setShowDocumentReview(false)} />}
                 {documentUploadStatus && (
                   <p className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-4 py-3 text-xs font-medium text-brand-ivory animate-pulse">
                     {documentUploadStatus}
