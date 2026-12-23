@@ -342,7 +342,9 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     if (attachedFile?.previewUrl) {
       try { URL.revokeObjectURL(attachedFile.previewUrl); } catch {}
     }
-    if (fileContext) lastFileRef.current = fileContext;
+    const attachmentScope = `${activeAssistant?.id || 'default'}:${currentSessionId || 'new'}`;
+    if (fileContext) lastFileRef.current = { ...fileContext, scope: attachmentScope };
+    const referenceFile = fileContext || (lastFileRef.current?.scope === attachmentScope ? lastFileRef.current : null);
     setAttachedFile(null);
 
     const history = messages
@@ -367,7 +369,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
       const baseSystemPrompt = activeAssistant?.systemPrompt || SYSTEM_PROMPT_LEGAL_PERU;
 
       // Inyección de doctrina / conocimiento base del agente
-      const greeting = isSimpleGreeting(question) && !fileContext;
+      const greeting = isSimpleGreeting(question) && !referenceFile;
       const { contextPrompt, sources: agentDocSources } = greeting
         ? { contextPrompt: '', sources: [] }
         : buildKnowledgeContext(activeAssistant?.id || null, question);
@@ -386,8 +388,8 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
         maxOutputTokens: 3072,
         systemPrompt,
         history,
-        fileName: fileContext?.fileName || null,
-        fileText: fileContext?.fileText || null,
+        fileName: referenceFile?.fileName || null,
+        fileText: referenceFile?.fileText || null,
         provider: selectedProvider,
         model: getModelForProvider(selectedProvider),
       });
