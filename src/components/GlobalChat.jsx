@@ -293,7 +293,9 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     if (!file) return;
     const loadingToast = toast.loading(`Procesando "${file.name}"...`);
     try {
-      const response = await uploadDocumentToBackend(file);
+      const response = await uploadDocumentToBackend(file, {
+        onProgress: (message) => toast.loading(message, { id: loadingToast }),
+      });
       const text = String(response?.extracted_text || '').trim();
       if (!text) {
         toast.dismiss(loadingToast);
@@ -436,7 +438,9 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     setAttachedFile({ name: file.name, text: '', status: 'uploading', previewUrl, isImage });
     const toastId = toast.loading(`Procesando "${file.name}"...`);
     try {
-      const response = await uploadDocumentToBackend(file);
+      const response = await uploadDocumentToBackend(file, {
+        onProgress: (message) => toast.loading(message, { id: toastId }),
+      });
       const text = String(response?.extracted_text || '').trim();
       setAttachedFile({
         name: file.name,

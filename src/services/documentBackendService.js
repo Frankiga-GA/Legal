@@ -61,7 +61,23 @@ export const checkDocumentBackendHealth = async () => {
   return handleJsonResponse(response, '/health');
 };
 
-export const uploadDocumentToBackend = async (file) => {
+export const uploadDocumentToBackend = async (file, { onProgress } = {}) => {
+  if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '')) {
+    try {
+      const { extractPdfLocally } = await import('./localPdfReader');
+      const text = await extractPdfLocally(file, onProgress);
+      if (!text) throw new Error('No se encontró texto en el PDF.');
+      return {
+        file_name: file.name,
+        file_type: file.type || 'application/pdf',
+        extracted_text: text,
+        isLocalFallback: true,
+      };
+    } catch (error) {
+      console.warn('No se pudo leer el PDF en el navegador. Se intentará con el servidor.', error);
+      // The server may still be able to read PDFs on installations with OCR.
+    }
+  }
   const formData = new FormData();
   formData.append('file', file);
 
