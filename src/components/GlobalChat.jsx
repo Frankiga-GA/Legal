@@ -752,6 +752,8 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
                       pending={message.pending}
                       agentSources={message.agentSources}
                       assistant={activeAssistant}
+                      provider={selectedProvider}
+                      model={getModelForProvider(selectedProvider)}
                       onEdit={(newText) => handleEditMessage(index, newText)}
                       onDelete={() => handleDeleteMessage(index)}
                     />
@@ -1699,7 +1701,7 @@ const AttachmentChip = ({ attachedFile, onRemove }) => {
 // =============================================================================
 // SUB-COMPONENTE: Message Bubble
 // =============================================================================
-const MessageBubble = ({ role, content, pending, agentSources, assistant, onEdit, onDelete }) => {
+const MessageBubble = ({ role, content, pending, agentSources, assistant, provider, model, onEdit, onDelete }) => {
   const isUser = role === 'user';
   const [draftOpen, setDraftOpen] = useState(false);
   const [draftText, setDraftText] = useState(null);
@@ -1844,7 +1846,8 @@ const MessageBubble = ({ role, content, pending, agentSources, assistant, onEdit
                   <Pencil className="h-3.5 w-3.5" /> Editar y descargar
                 </button>
               )}
-              {draftOpen && <ChatDraftEditor initialText={draftText ?? content} onChange={setDraftText} onClose={() => setDraftOpen(false)} />}
+              {draftOpen && <ChatDraftEditor initialText={draftText ?? content} onChange={setDraftText}
+                provider={provider} model={model} onClose={() => setDraftOpen(false)} />}
             </>
           ) : (
             <p className="whitespace-pre-wrap font-light">{content}</p>
