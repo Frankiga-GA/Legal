@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BookOpenText, Bookmark, Check, FileText, Search, X } from 'lucide-react';
 import { filterWritingCatalog, WRITING_CATEGORIES, WRITING_CATALOG } from '../data/writingCatalog';
+import { SPECIFIC_WRITING_TEMPLATE_IDS } from '../data/writingTemplatesExtra';
 
 const readFavorites = (key) => {
   try {
@@ -15,6 +16,9 @@ function WritingDetails({ item }) {
     <span className="mt-4 inline-block rounded-full bg-brand-gold/15 px-3 py-1 text-xs font-semibold text-brand-gold">{item.category}</span>
     <h2 className="mt-3 text-xl font-bold">{item.title}</h2>
     <p className="mt-2 text-sm leading-relaxed text-brand-accent">{item.description}</p>
+    {SPECIFIC_WRITING_TEMPLATE_IDS.has(item.id) && <p className="mt-3 text-xs font-semibold text-emerald-500">
+      Plantilla disponible en Redactar del expediente
+    </p>}
     <div className="mt-5 border-t border-brand-gray pt-4">
       <h3 className="text-sm font-bold">Información para preparar</h3>
       <ul className="mt-3 space-y-3">

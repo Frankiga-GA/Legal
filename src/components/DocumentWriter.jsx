@@ -1,11 +1,13 @@
 import { useState, useMemo, useEffect } from 'react';
-import { FileText, Gavel, Shield, Mail, Loader2, Check, X, PenLine } from 'lucide-react';
+import { FileText, Gavel, Shield, Mail, Loader2, Check, X, PenLine, Search } from 'lucide-react';
 import { askGeminiAboutCase } from '../services/geminiService';
 import DocumentPdfExport from './DocumentPdfExport';
 import { exportToDocx } from '../services/docxExportService';
 import { loadAllPreferencesAsync } from '../services/userPreferencesStore';
 import { supabase } from '../utils/supabase';
 import { buildWritingValues, fillWritingPrompt } from '../services/writingDraft';
+import { EXTRA_WRITING_FIELDS, EXTRA_WRITING_TEMPLATES } from '../data/writingTemplatesExtra';
+import { normalizeCatalogText } from '../data/writingCatalog';
 
 // Inline templates para evitar dependencia de import
 const INLINE_TEMPLATES = [
@@ -276,7 +278,15 @@ A Usted solicito proveer conforme a ley.`,
   }
 ];
 
-const getInlineTemplate = (id) => INLINE_TEMPLATES.find((t) => t.id === id);
+const legacyCategories = {
+  'demanda-alimentos': 'Familia', 'contradiccion-mandato': 'Civil', 'recurso-apelacion': 'Trámite general',
+  'demanda-desalojo': 'Civil', 'carta-notarial': 'Trámite general', 'escrito-personalizado': 'Personalizado',
+};
+const WRITING_TEMPLATES = [
+  ...INLINE_TEMPLATES.map((template) => ({ ...template, category: legacyCategories[template.id] })),
+  ...EXTRA_WRITING_TEMPLATES,
+];
+const getWritingTemplate = (id) => WRITING_TEMPLATES.find((t) => t.id === id);
 
 const ICON_MAP = { FileText, Gavel, Shield, Mail, PenLine };
 
@@ -302,8 +312,16 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
   const [includeJurisprudence, setIncludeJurisprudence] = useState(false);
   const [tone, setTone] = useState('Técnico y Persuasivo');
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [templateQuery, setTemplateQuery] = useState('');
+  const [templateCategory, setTemplateCategory] = useState('');
 
-  const template = selectedTemplateId ? getInlineTemplate(selectedTemplateId) : null;
+  const template = selectedTemplateId ? getWritingTemplate(selectedTemplateId) : null;
+  const categories = [...new Set(WRITING_TEMPLATES.map((item) => item.category))];
+  const visibleTemplates = WRITING_TEMPLATES.filter((item) => {
+    const terms = normalizeCatalogText(templateQuery).split(/\s+/).filter(Boolean);
+    const text = normalizeCatalogText(`${item.title} ${item.category} ${item.description}`);
+    return (!templateCategory || item.category === templateCategory) && terms.every((term) => text.includes(term));
+  });
   const autoValues = buildWritingValues(caseData || {}, firmProfile || {}, selectedTemplateId);
   const allValues = { ...autoValues, ...customValues };
 
@@ -349,6 +367,7 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
   };
 
   const VARIABLE_LABELS = {
+    ...EXTRA_WRITING_FIELDS,
     cliente: 'Nombre del cliente',
     dni: 'DNI/RUC',
     materia: 'Materia',
@@ -407,7 +426,7 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
   const renderVariable = (v) => (
     <div key={v.name}>
       <label htmlFor={`writing-${v.name}`} className="mb-1 block text-xs font-medium text-brand-accent">{v.label}</label>
-      {['instruccionesDetalladas', 'contenidoEscrito', 'cuerpoCarta'].includes(v.name) ? (
+      {['instruccionesDetalladas', 'contenidoEscrito', 'cuerpoCarta', 'hechosCaso', 'pretension', 'pruebas', 'resolucion', 'agravios', 'imputaciones', 'relacionLaboral', 'conceptos', 'propuesta'].includes(v.name) ? (
         <textarea id={`writing-${v.name}`} rows={4} value={v.value}
           onChange={(e) => setCustomValues((prev) => ({ ...prev, [v.name]: e.target.value }))}
           className="w-full rounded-lg border border-white/[0.08] bg-white/[0.02] px-4 py-2.5 text-sm text-brand-ivory focus:border-brand-gold/40 focus:outline-none"
@@ -500,9 +519,27 @@ Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos
             <div className="rounded-lg border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-300">{error}</div>
           )}
 
-          {step === 'select' && (
+          {step === 'select' && (<>
+            <div className="space-y-3">
+              <p className="text-sm text-brand-accent">Elige una plantilla para preparar un borrador con los datos del expediente.</p>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <label className="relative flex-1">
+                  <span className="sr-only">Buscar plantillas</span>
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-brand-accent" aria-hidden="true" />
+                  <input value={templateQuery} onChange={(e) => setTemplateQuery(e.target.value)} placeholder="Buscar plantilla…"
+                    className="w-full rounded-lg border border-white/[0.08] bg-brand-black py-2.5 pl-10 pr-3 text-sm text-brand-ivory focus:border-brand-gold focus:outline-none" />
+                </label>
+                <select aria-label="Materia de la plantilla" value={templateCategory} onChange={(e) => setTemplateCategory(e.target.value)}
+                  className="rounded-lg border border-white/[0.08] bg-brand-dark px-3 py-2.5 text-sm text-brand-ivory">
+                  <option value="">Todas las materias</option>
+                  {categories.map((category) => <option key={category} value={category}>{category}</option>)}
+                </select>
+              </div>
+              <p role="status" className="text-xs text-brand-accent">{visibleTemplates.length} opciones</p>
+            </div>
+            {!visibleTemplates.length && <p className="text-sm text-brand-accent">No hay plantillas que coincidan con la búsqueda.</p>}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {(INLINE_TEMPLATES || []).map((t) => {
+              {visibleTemplates.map((t) => {
                 const Icon = ICON_MAP[t.icon] || FileText;
                 return (
                   <button
@@ -514,6 +551,7 @@ Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos
                       <Icon className="h-5 w-5 text-brand-gold" />
                     </div>
                     <div className="min-w-0">
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-brand-gold">{t.category}</p>
                       <p className="text-sm font-bold text-brand-ivory">{t.title}</p>
                       <p className="mt-0.5 text-xs text-brand-accent">{t.description}</p>
                     </div>
@@ -521,7 +559,7 @@ Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos
                 );
               })}
             </div>
-          )}
+          </>)}
 
           {step === 'review' && template && (
             <>

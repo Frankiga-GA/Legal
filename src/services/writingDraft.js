@@ -13,6 +13,8 @@ export const buildWritingValues = (caseData = {}, firm = {}, templateId = '') =>
     distritoJudicial: clean(caseData.district || caseData.distritoJudicial),
     domicilioProcesal: clean(caseData.domicilioProcesal),
     demandado: clean(caseData.counterparty),
+    contraparte: clean(caseData.counterparty),
+    hechosCaso: clean(caseData.summary),
     especialista: clean(caseData.specialist),
     cuaderno: clean(caseData.cuaderno),
     escritoNro: clean(caseData.escritoNro),
