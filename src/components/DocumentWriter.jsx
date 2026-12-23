@@ -5,6 +5,7 @@ import DocumentPdfExport from './DocumentPdfExport';
 import { exportToDocx } from '../services/docxExportService';
 import { loadAllPreferencesAsync } from '../services/userPreferencesStore';
 import { supabase } from '../utils/supabase';
+import { buildWritingValues, fillWritingPrompt } from '../services/writingDraft';
 
 // Inline templates para evitar dependencia de import
 const INLINE_TEMPLATES = [
@@ -288,24 +289,6 @@ const extractVariables = (prompt) => {
   return [...vars];
 };
 
-const buildAutoValues = (caseData) => ({
-  cliente: caseData?.clientName || '',
-  dni: caseData?.dni || '',
-  materia: caseData?.type || '',
-  expedienteNumero: caseData?.id || '',
-  abogado: '',
-  cal: '',
-  estudio: '',
-  juzgado: caseData?.judge || '',
-  distritoJudicial: 'Lima',
-  domicilioProcesal: '[]',
-  demandado: caseData?.counterparty || '',
-  especialista: caseData?.specialist || '',
-  cuaderno: caseData?.cuaderno || 'PRINCIPAL',
-  escritoNro: caseData?.escritoNro || '',
-  ...(caseData?._templateValues || {}),
-});
-
 const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
   const [step, setStep] = useState('select');
   const [selectedTemplateId, setSelectedTemplateId] = useState(null);
@@ -321,7 +304,7 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
 
   const template = selectedTemplateId ? getInlineTemplate(selectedTemplateId) : null;
-  const autoValues = buildAutoValues(caseData);
+  const autoValues = buildWritingValues(caseData || {}, firmProfile || {}, selectedTemplateId);
   const allValues = { ...autoValues, ...customValues };
 
   const handleDownloadPdf = async () => {
@@ -406,6 +389,9 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
     especialista: 'Especialista Legal',
     cuaderno: 'Cuaderno',
     escritoNro: 'Escrito N°',
+    tipoDocumentoLibre: 'Tipo de escrito',
+    sumillaLibre: 'Sumilla u objetivo',
+    instruccionesDetalladas: 'Hechos e instrucciones adicionales',
   };
 
   const variables = useMemo(() => {
@@ -416,6 +402,22 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
       value: allValues[v] || '',
     }));
   }, [template, allValues]);
+  const filledVariables = variables.filter((item) => item.value);
+  const missingVariables = variables.filter((item) => !item.value);
+  const renderVariable = (v) => (
+    <div key={v.name}>
+      <label htmlFor={`writing-${v.name}`} className="mb-1 block text-xs font-medium text-brand-accent">{v.label}</label>
+      {['instruccionesDetalladas', 'contenidoEscrito', 'cuerpoCarta'].includes(v.name) ? (
+        <textarea id={`writing-${v.name}`} rows={4} value={v.value}
+          onChange={(e) => setCustomValues((prev) => ({ ...prev, [v.name]: e.target.value }))}
+          className="w-full rounded-lg border border-white/[0.08] bg-white/[0.02] px-4 py-2.5 text-sm text-brand-ivory focus:border-brand-gold/40 focus:outline-none"
+          placeholder={v.label} />
+      ) : <input id={`writing-${v.name}`} type="text" value={v.value}
+          onChange={(e) => setCustomValues((prev) => ({ ...prev, [v.name]: e.target.value }))}
+          className="w-full rounded-lg border border-white/[0.08] bg-white/[0.02] px-4 py-2.5 text-sm text-brand-ivory placeholder:text-brand-accent/40 focus:border-brand-gold/40 focus:outline-none"
+          placeholder={v.label} />}
+    </div>
+  );
 
   const handleSelect = (id) => {
     setSelectedTemplateId(id);
@@ -431,11 +433,11 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
     setGenerating(true);
     setError(null);
     try {
-      const filledPrompt = template.prompt.replace(VARIABLE_RE, (_, key) => allValues[key] || '[___]');
+      const filledPrompt = fillWritingPrompt(template.prompt, allValues);
       
       let finalQuestion = `Genera un documento legal profesional en español peruano basado en esta plantilla. 
 Tono del escrito: ${tone}.
-Rellena los datos faltantes de manera jurídicamente correcta.`;
+Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos, citas ni hechos. Marca los datos que falten como [Por confirmar].`;
 
       if (includeJurisprudence) {
         finalQuestion += `\n\nMUY IMPORTANTE: Incluye al menos 2 citas de Jurisprudencia Peruana relevante (Casaciones de la Corte Suprema) o doctrina en la sección de Fundamentos de Derecho. Pon los títulos de las casaciones en **negrita** para que resalten.`;
@@ -523,7 +525,13 @@ Rellena los datos faltantes de manera jurídicamente correcta.`;
 
           {step === 'review' && template && (
             <>
-              <p className="text-sm text-brand-accent">Revisa los datos antes de generar el documento:</p>
+              <div className="rounded-xl border border-brand-gold/30 bg-brand-gold/10 p-4">
+                <p className="text-sm font-bold text-brand-ivory">Borrador con datos del expediente</p>
+                <p className="mt-1 text-xs leading-relaxed text-brand-accent">
+                  LUSTI incorporará los datos disponibles y los documentos del caso. Puedes generar el borrador sin llenar cada campo. Los datos faltantes quedarán por confirmar.
+                </p>
+                <p className="mt-2 text-xs font-semibold text-brand-gold">{filledVariables.length} datos disponibles · {missingVariables.length} por confirmar</p>
+              </div>
               
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-white/[0.02] p-4 rounded-xl border border-white/[0.06] mb-4">
                 <div>
@@ -551,20 +559,14 @@ Rellena los datos faltantes de manera jurídicamente correcta.`;
                 </div>
               </div>
 
-              <div className="space-y-3">
-                {variables.map((v) => (
-                  <div key={v.name}>
-                    <label className="block text-xs font-medium text-brand-accent mb-1">{v.label}</label>
-                    <input
-                      type="text"
-                      value={v.value}
-                      onChange={(e) => setCustomValues((prev) => ({ ...prev, [v.name]: e.target.value }))}
-                      className="w-full rounded-lg border border-white/[0.08] bg-white/[0.02] px-4 py-2.5 text-sm text-brand-ivory placeholder:text-brand-accent/40 focus:border-brand-gold/40 focus:outline-none"
-                      placeholder={v.label}
-                    />
-                  </div>
-                ))}
-              </div>
+              {filledVariables.length > 0 && <details className="rounded-xl border border-white/[0.08] p-4">
+                <summary className="cursor-pointer text-sm font-semibold text-brand-ivory">Revisar datos incorporados ({filledVariables.length})</summary>
+                <div className="mt-4 space-y-3">{filledVariables.map(renderVariable)}</div>
+              </details>}
+              {missingVariables.length > 0 && <details className="rounded-xl border border-white/[0.08] p-4">
+                <summary className="cursor-pointer text-sm font-semibold text-brand-ivory">Completar datos faltantes si los tienes ({missingVariables.length})</summary>
+                <div className="mt-4 space-y-3">{missingVariables.map(renderVariable)}</div>
+              </details>}
               <div className="flex gap-3 pt-2">
                 <button
                   onClick={() => setStep('select')}
@@ -578,7 +580,7 @@ Rellena los datos faltantes de manera jurídicamente correcta.`;
                   className="flex items-center gap-2 rounded-lg bg-brand-gold px-6 py-2.5 text-sm font-bold text-brand-black transition-colors hover:bg-white disabled:opacity-50"
                 >
                   {generating ? <Loader2 className="h-4 w-4 animate-spin" /> : <PenLine className="h-4 w-4" />}
-                  {generating ? 'Generando...' : 'Generar Escrito'}
+                  {generating ? 'Generando...' : 'Generar borrador'}
                 </button>
               </div>
             </>
