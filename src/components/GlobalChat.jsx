@@ -73,6 +73,7 @@ import {
 import { uploadDocumentToBackend } from '../services/documentBackendService';
 import AiMessage from './AiMessage';
 import ChatDraftEditor from './ChatDraftEditor';
+import { loadChatPdf, saveChatPdf, removeChatPdf, parsePdfMessage, pdfMessageMarker } from '../services/chatPdfArtifacts';
 import AssistantTemplatePicker from './AssistantTemplatePicker';
 const OriginalPdfEditor = lazy(() => import('./OriginalPdfEditor'));
 import CitationPanel from './CitationPanel';
@@ -120,6 +121,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
   const fileInputRef = useRef(null);
   const messagesEndRef = useRef(null);
   const lastFileRef = useRef(null);
+  const pdfConversationRef = useRef(null);
 
   // Paneles laterales retráctiles
   const [isSidebarOpen, setIsSidebarOpen] = useState(() => {
@@ -207,7 +209,25 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
         console.warn('Error al cargar historial de sesión:', loadError.message);
       }
       if (stored && stored.length) {
-        setMessages(stored);
+        const owner = userId || userEmail || 'local';
+        const hydrated = await Promise.all(stored.map(async (message) => {
+          const parsed = parsePdfMessage(message.content);
+          if (!parsed.id) return message;
+          const artifact = await loadChatPdf(owner, parsed.id).catch(() => null);
+          return { ...message, content: parsed.content, pdfArtifactId: parsed.id,
+            originalPdf: artifact?.file, editedPdf: artifact?.blob, editedPdfName: artifact?.name,
+            pdfUnavailable: !artifact, pdfArtifact: artifact };
+        }));
+        if (cancelled) return;
+        const latest = [...hydrated].reverse().find((message) => message.pdfArtifact);
+        if (latest) {
+          const artifact = latest.pdfArtifact;
+          const scope = `${activeAssistant?.id || 'default'}:${currentSessionId}`;
+          lastFileRef.current = { fileName: artifact.file.name, fileText: artifact.fileText,
+            originalFile: artifact.file, scope };
+          pdfConversationRef.current = { ...artifact.conversation, file: artifact.file, scope };
+        }
+        setMessages(hydrated);
         setHasInteracted(true);
       } else {
         setMessages([]);
@@ -217,7 +237,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     return () => {
       cancelled = true;
     };
-  }, [activeAssistant?.id, currentSessionId]);
+  }, [activeAssistant?.id, currentSessionId, userId, userEmail]);
 
   // Auto-scroll al final cuando cambian los mensajes
   useEffect(() => {
@@ -354,6 +374,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     const attachmentScope = `${activeAssistant?.id || 'default'}:${currentSessionId || 'new'}`;
     if (fileContext) lastFileRef.current = { ...fileContext, scope: attachmentScope };
     const referenceFile = fileContext || (lastFileRef.current?.scope === attachmentScope ? lastFileRef.current : null);
+    if (fileContext) pdfConversationRef.current = null;
     setAttachedFile(null);
 
     const history = messages
@@ -375,6 +396,38 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     });
 
     try {
+      if (referenceFile?.originalFile) {
+        const { requestsPdfEdit, editPdfByConversation } = await import('../services/pdfConversationEditing');
+        const prior = pdfConversationRef.current;
+        const sameDocument = prior?.scope === attachmentScope && prior.file === referenceFile.originalFile;
+        if (requestsPdfEdit(question) || (sameDocument && prior.awaitingAnswer)) {
+          const instructions = [...(sameDocument ? prior.instructions : []), question].slice(-8);
+          const result = await editPdfByConversation(referenceFile.originalFile, instructions.join('\n'),
+            sameDocument ? prior.edits : {}, askBackend,
+            { provider: selectedProvider, model: getModelForProvider(selectedProvider) });
+          pdfConversationRef.current = { scope: attachmentScope, file: referenceFile.originalFile,
+            instructions, edits: result.edits, awaitingAnswer: result.status === 'clarify' };
+          const text = result.message + (result.blob ? '\n\nEl PDF conserva las páginas originales. Revisa los cambios visuales antes de usarlo.' : '');
+          const name = referenceFile.fileName.replace(/\.pdf$/i, '') + '_editado.pdf';
+          let marker = '';
+          const artifactId = safeUUID();
+          try {
+            await saveChatPdf(userId || userEmail || 'local', artifactId, {
+              file: referenceFile.originalFile, fileText: referenceFile.fileText, blob: result.blob, name,
+              conversation: { instructions, edits: result.edits, awaitingAnswer: result.status === 'clarify' },
+            });
+            marker = pdfMessageMarker(artifactId);
+          } catch {
+            toast.error('El PDF está disponible en este chat abierto, pero no se pudo conservar en este navegador.');
+          }
+          setMessages((prev) => prev.map((m) => m.pending && m.pendingId === pendingId
+            ? { role: 'ai', content: text, originalPdf: referenceFile.originalFile,
+                editedPdf: result.blob, editedPdfName: name, pdfArtifactId: marker ? artifactId : null }
+            : m));
+          saveGlobalChat(activeAssistant?.id || null, 'ai', text + marker, currentSessionId).catch(() => {});
+          return;
+        }
+      }
       const baseSystemPrompt = activeAssistant?.systemPrompt || SYSTEM_PROMPT_LEGAL_PERU;
 
       // Inyección de doctrina / conocimiento base del agente
@@ -501,6 +554,10 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
   const handleClear = async () => {
     if (!window.confirm('¿Borrar los mensajes de esta conversación?')) return;
     await clearGlobalChats(activeAssistant?.id || null, currentSessionId);
+    await Promise.all(messages.filter((message) => message.pdfArtifactId)
+      .map((message) => removeChatPdf(userId || userEmail || 'local', message.pdfArtifactId).catch(() => {})));
+    pdfConversationRef.current = null;
+    lastFileRef.current = null;
     setMessages([]);
     setHasInteracted(false);
   };
@@ -575,6 +632,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
   const handleDeleteMessage = (index) => {
     const msg = messages[index];
     setMessages((prev) => prev.filter((_, i) => i !== index));
+    if (msg?.pdfArtifactId) removeChatPdf(userId || userEmail || 'local', msg.pdfArtifactId).catch(() => {});
     if (msg?.id) deleteGlobalChatMsg(msg.id).catch(() => { });
   };
 
@@ -769,6 +827,9 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
                       pending={message.pending}
                       agentSources={message.agentSources}
                       originalPdf={message.originalPdf}
+                      editedPdf={message.editedPdf}
+                      editedPdfName={message.editedPdfName}
+                      pdfUnavailable={message.pdfUnavailable}
                       assistant={activeAssistant}
                       provider={selectedProvider}
                       model={getModelForProvider(selectedProvider)}
@@ -1732,7 +1793,7 @@ const AttachmentChip = ({ attachedFile, onRemove }) => {
 // =============================================================================
 // SUB-COMPONENTE: Message Bubble
 // =============================================================================
-const MessageBubble = ({ role, content, pending, agentSources, assistant, provider, model, originalPdf, onEdit, onDelete }) => {
+const MessageBubble = ({ role, content, pending, agentSources, assistant, provider, model, originalPdf, editedPdf, editedPdfName, pdfUnavailable, onEdit, onDelete }) => {
   const isUser = role === 'user';
   const [draftOpen, setDraftOpen] = useState(false);
   const [pdfOpen, setPdfOpen] = useState(false);
@@ -1872,6 +1933,17 @@ const MessageBubble = ({ role, content, pending, agentSources, assistant, provid
           ) : !isUser ? (
             <>
               <AiMessage content={content} author="ai" />
+              {pdfUnavailable && <p className="mt-2 text-xs text-brand-accent">Este archivo no está disponible en este navegador. Vuelve a subir el PDF para editarlo.</p>}
+              {editedPdf && <button type="button" onClick={() => {
+                const url = URL.createObjectURL(editedPdf);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = editedPdfName || 'PDF_editado.pdf';
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }} className="mt-3 mr-2 inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-400">
+                <FileText className="h-4 w-4" /> Descargar {editedPdfName || 'PDF editado'}
+              </button>}
               {originalPdf && <button type="button" onClick={() => setPdfOpen(true)}
                 className="mt-3 mr-2 inline-flex items-center gap-1.5 rounded-lg border border-brand-gold/40 px-2.5 py-1.5 text-xs text-brand-gold">
                 <FileText className="h-3.5 w-3.5" /> Editar PDF original
