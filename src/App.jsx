@@ -9,6 +9,7 @@ import LegalPage from './components/LegalPage';
 
 const Sidebar = lazy(() => import('./components/Sidebar'));
 const CaseLibrary = lazy(() => import('./components/CaseLibrary'));
+const WritingLibrary = lazy(() => import('./components/WritingLibrary'));
 const CaseWorkspace = lazy(() => import('./components/CaseWorkspace'));
 const ManagerBot = lazy(() => import('./components/ManagerBot'));
 const GlobalChat = lazy(() => import('./components/GlobalChat'));
@@ -53,7 +54,7 @@ class ErrorBoundary extends React.Component {
 
 function App() {
   const publicPath = window.location.pathname.replace(/\/+$/, '') || '/';
-  const validTabs = ['dashboard', 'case-workspace', 'library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings', 'admin', 'firm'];
+  const validTabs = ['dashboard', 'case-workspace', 'library', 'writing-library', 'ai-chat', 'global-chat', 'elperuano', 'calendar', 'settings', 'admin', 'firm'];
   const urlTab = publicPath.replace('/', '');
   const savedCaseId = typeof window !== 'undefined' ? window.localStorage.getItem('lusti_active_case_id') : null;
   const initialTab = validTabs.includes(urlTab)
@@ -401,6 +402,7 @@ function App() {
       );
       case 'case-workspace': return <CaseWorkspace caseId={activeCaseId} session={session} roleContext={roleContext} onClose={() => handleTabChange('library')} />;
       case 'library': return <CaseLibrary setActiveTab={handleTabChange} onOpenCase={openCaseWorkspace} userId={session?.user?.id} roleContext={roleContext} focusTab={libraryFocusTab} onFocusTabChange={setLibraryFocusTab} />;
+      case 'writing-library': return <WritingLibrary key={session?.user?.id || 'local'} userId={session?.user?.id} />;
       case 'ai-chat': return <ManagerBot onUseInChat={openGlobalChat} userId={session?.user?.id} userEmail={session?.user?.email} />;
       case 'global-chat': return <GlobalChat onBack={() => handleTabChange('ai-chat')} userId={session?.user?.id} userEmail={session?.user?.email} />;
       case 'elperuano': return <ElPeruano />;

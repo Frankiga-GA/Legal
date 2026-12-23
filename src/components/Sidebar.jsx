@@ -6,6 +6,7 @@ import {
   Building2,
   CalendarDays,
   FileText,
+  BookOpenText,
   LayoutDashboard,
   LogOut,
   MessageSquare,
@@ -65,6 +66,7 @@ const Sidebar = ({ activeTab, setActiveTab, onHome, onLogout, userEmail, roleCon
     ...item,
     isLocked: !isModuleAllowed(item.id, userPlan),
   }));
+  primaryItems.splice(2, 0, { id: 'writing-library', label: 'Biblioteca de Escritos', icon: BookOpenText, isLocked: false });
 
   const secondaryItems = [
     { id: 'elperuano', label: 'Normas', icon: Newspaper, isLocked: !isModuleAllowed('elperuano', userPlan) },
