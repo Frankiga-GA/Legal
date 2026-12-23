@@ -1,4 +1,8 @@
 import { useMemo, useState } from 'react';
+import {
+  ArrowRight, CheckCircle2, ChevronDown, Cpu, Download, Eye, FileSearch,
+  FileText, Loader2, Sparkles, X,
+} from 'lucide-react';
 import { askBackend } from '../services/geminiService';
 import { buildReviewParts, completedReview, reviewLabel } from '../services/caseDocumentReview';
 
@@ -25,6 +29,7 @@ export default function CaseDocumentReview({ documents, onSaveReview, canSave, o
   const total = indexed.reduce((sum, item) => sum + item.parts.length, 0);
   const done = indexed.reduce((sum, item) => sum + item.parts.filter((p) => completedReview(item.doc, p)).length, 0);
   const currentDone = current?.parts.filter((p) => completedReview(current.doc, p)).length || 0;
+  const percentage = total ? Math.round((done / total) * 100) : 0;
 
   const saveResult = async (review) => {
     let saved = false;
@@ -82,66 +87,132 @@ export default function CaseDocumentReview({ documents, onSaveReview, canSave, o
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const fieldClass = 'w-full appearance-none rounded-lg border border-brand-gray bg-brand-dark py-2.5 pl-3 pr-9 text-sm text-brand-ivory outline-none transition focus:border-brand-accent focus:ring-2 focus:ring-brand-accent disabled:opacity-60';
+  const selectArrow = <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-brand-accent" />;
+
   return (
-    <section className="space-y-4 rounded-xl border border-brand-gold/30 bg-brand-dark p-4 text-sm text-brand-ivory">
-      <div>
-        <div className="flex items-center justify-between gap-2">
-          <h5 className="font-bold">Revisión por partes</h5>
-          <button type="button" disabled={busy || Object.keys(unsaved).length > 0} onClick={onClose}
-            className="text-xs underline disabled:opacity-40">Cerrar</button>
+    <section aria-label="Revisión por partes" className="overflow-hidden rounded-2xl border border-brand-gray bg-brand-dark text-sm text-brand-ivory shadow-sm">
+      <header className="flex items-start gap-3 border-b border-brand-gray px-4 py-4 sm:px-6 sm:py-5">
+        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-brand-gray">
+          <FileSearch aria-hidden="true" className="h-5 w-5 text-brand-ivory" />
         </div>
-        <p className="mt-1 text-xs text-brand-accent">Cobertura guardada del expediente: {done} de {total} partes. Cada análisis usa una llamada al modelo seleccionado.</p>
-        {!canSave && <p className="mt-2 text-xs text-amber-300">Necesitas permiso para guardar revisiones de este expediente.</p>}
-      </div>
-      <progress className="w-full" value={done} max={total || 1} />
-      {!indexed.length ? <p>No hay documentos para revisar.</p> : (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="space-y-1 text-xs">Documento
-            <select className="block w-full rounded bg-brand-black p-2" disabled={busy} value={String(current.doc.id)}
-              onChange={(e) => { setDocumentId(e.target.value); setPartId(''); setError(''); }}>
-              {indexed.map(({ doc }) => <option key={doc.id} value={String(doc.id)}>{doc.name || 'Documento'}</option>)}
-            </select>
-          </label>
-          <label className="space-y-1 text-xs">Modelo
-            <select className="block w-full rounded bg-brand-black p-2" disabled={busy} value={model} onChange={(e) => setModel(e.target.value)}>
-              {MODELS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-            </select>
-          </label>
+        <div className="min-w-0 flex-1">
+          <h5 className="text-lg font-bold tracking-tight">Revisión por partes</h5>
+          <p className="mt-0.5 text-xs leading-relaxed text-brand-accent">Analiza secciones del expediente y conserva cada resultado.</p>
         </div>
-      )}
-      {current && !current.parts.length && <p className="text-amber-300">Este documento no tiene texto extraído disponible.</p>}
-      {part && (
-        <>
-          <label className="block space-y-1 text-xs">Parte del documento · {currentDone}/{current.parts.length} guardadas
-            <select className="block w-full rounded bg-brand-black p-2" disabled={busy} value={part.id}
-              onChange={(e) => { setPartId(e.target.value); setError(''); }}>
-              {current.parts.map((p) => <option key={p.id} value={p.id}>
-                {p.index + 1}. {reviewLabel(p)} {completedReview(current.doc, p) ? '✓ Revisada' : '· Pendiente'}
-              </option>)}
-            </select>
-          </label>
-          <details className="text-xs text-brand-accent">
-            <summary className="cursor-pointer">Ver texto de esta parte</summary>
-            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap">{part.text}</pre>
-          </details>
-          <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={busy || !canSave} onClick={analyze}
-              className="rounded-lg bg-brand-gold px-4 py-2 font-bold text-brand-black disabled:opacity-50">
-              {busy ? 'Analizando…' : result ? 'Reanalizar parte' : 'Analizar esta parte'}
-            </button>
-            <button type="button" disabled={busy || part.index >= current.parts.length - 1}
-              onClick={() => { setPartId(current.parts[part.index + 1].id); setError(''); }}
-              className="rounded-lg border border-white/15 px-4 py-2 disabled:opacity-40">Siguiente parte</button>
+        <button type="button" aria-label="Cerrar revisión" disabled={busy || Object.keys(unsaved).length > 0} onClick={onClose}
+          className="rounded-lg p-2 text-brand-accent transition hover:bg-brand-gray hover:text-brand-ivory disabled:opacity-40">
+          <X aria-hidden="true" className="h-4 w-4" />
+        </button>
+      </header>
+
+      <div className="space-y-5 p-4 sm:p-6">
+        <div className="rounded-xl border border-brand-gray bg-brand-black p-4">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-brand-accent">Cobertura del expediente</p>
+              <p className="mt-1 font-bold">{done} de {total} {total === 1 ? 'parte guardada' : 'partes guardadas'}</p>
+            </div>
+            <span className="rounded-full bg-brand-gray px-3 py-1 text-xs font-bold tabular-nums">{percentage}%</span>
           </div>
-          {result && <div className="rounded-lg bg-white/5 p-3">
-            <p className="mb-2 text-xs text-brand-accent">{unsaved[pendingKey] ? 'Resultado sin guardar' : 'Resultado guardado'} · {reviewLabel(part)}</p>
-            <p className="whitespace-pre-wrap">{result.text}</p>
-            {unsaved[pendingKey] && <button type="button" onClick={() => saveResult(result)} className="mt-3 underline">Guardar resultado</button>}
-          </div>}
-        </>
-      )}
-      {error && <p role="alert" className="text-red-300">{error}</p>}
-      <button type="button" disabled={!done} onClick={download} className="text-xs underline disabled:opacity-40">Descargar revisiones guardadas</button>
+          <div role="progressbar" aria-label="Cobertura guardada" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage}
+            className="h-2 overflow-hidden rounded-full bg-brand-gray">
+            <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${percentage}%` }} />
+          </div>
+        </div>
+
+        {!canSave && <p role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-brand-ivory">
+          Necesitas permiso para guardar revisiones de este expediente.
+        </p>}
+        {!indexed.length ? <p className="text-brand-accent">No hay documentos para revisar.</p> : (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="block space-y-1.5">
+              <span className="flex items-center gap-2 text-xs font-semibold text-brand-accent"><FileText className="h-4 w-4" aria-hidden="true" /> Documento</span>
+              <span className="relative block">
+                <select className={fieldClass} disabled={busy} value={String(current.doc.id)}
+                  onChange={(e) => { setDocumentId(e.target.value); setPartId(''); setError(''); }}>
+                  {indexed.map(({ doc }) => <option key={doc.id} value={String(doc.id)}>{doc.name || 'Documento'}</option>)}
+                </select>
+                {selectArrow}
+              </span>
+            </label>
+            <label className="block space-y-1.5">
+              <span className="flex items-center gap-2 text-xs font-semibold text-brand-accent"><Cpu className="h-4 w-4" aria-hidden="true" /> Modelo de IA</span>
+              <span className="relative block">
+                <select className={fieldClass} disabled={busy} value={model} onChange={(e) => setModel(e.target.value)}>
+                  {MODELS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+                {selectArrow}
+              </span>
+            </label>
+          </div>
+        )}
+        {current && !current.parts.length && <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-brand-ivory">
+          Este documento no tiene texto extraído disponible.
+        </p>}
+        {part && (
+          <div className="space-y-4 rounded-xl border border-brand-gray bg-brand-black p-4 sm:p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-brand-accent">Documento seleccionado</p>
+                <h6 className="mt-1 font-bold">Parte {part.index + 1} de {current.parts.length}</h6>
+                <p className="mt-1 text-xs text-brand-accent">{reviewLabel(part)} · {currentDone} de {current.parts.length} guardadas</p>
+              </div>
+              <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${result && !unsaved[pendingKey] ? 'bg-emerald-500/15 text-emerald-600' : 'bg-brand-gray text-brand-accent'}`}>
+                {result && !unsaved[pendingKey] && <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                {unsaved[pendingKey] ? 'Sin guardar' : result ? 'Revisada' : 'Pendiente'}
+              </span>
+            </div>
+            {current.parts.length > 1 && (
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-brand-accent">Elegir parte</span>
+                <span className="relative block">
+                  <select className={fieldClass} disabled={busy} value={part.id}
+                    onChange={(e) => { setPartId(e.target.value); setError(''); }}>
+                    {current.parts.map((p) => <option key={p.id} value={p.id}>
+                      {p.index + 1}. {reviewLabel(p)} · {completedReview(current.doc, p) ? 'Revisada' : 'Pendiente'}
+                    </option>)}
+                  </select>
+                  {selectArrow}
+                </span>
+              </label>
+            )}
+            <details className="rounded-lg border border-brand-gray bg-brand-dark">
+              <summary className="flex cursor-pointer items-center gap-2 px-3 py-2.5 text-xs font-semibold text-brand-accent">
+                <Eye className="h-4 w-4" aria-hidden="true" /> Ver texto de esta parte
+              </summary>
+              <pre className="max-h-64 overflow-auto whitespace-pre-wrap border-t border-brand-gray p-3 text-xs leading-relaxed">{part.text}</pre>
+            </details>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" disabled={busy || !canSave} onClick={analyze}
+                className="inline-flex items-center gap-2 rounded-lg bg-brand-gold px-4 py-2.5 text-sm font-bold text-brand-black transition hover:opacity-90 disabled:opacity-50">
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Sparkles className="h-4 w-4" aria-hidden="true" />}
+                {busy ? 'Analizando…' : result ? 'Reanalizar parte' : 'Analizar esta parte'}
+              </button>
+              {part.index < current.parts.length - 1 && (
+                <button type="button" disabled={busy}
+                  onClick={() => { setPartId(current.parts[part.index + 1].id); setError(''); }}
+                  className="inline-flex items-center gap-2 rounded-lg border border-brand-gray px-4 py-2.5 text-sm font-semibold transition hover:bg-brand-gray disabled:opacity-40">
+                  Siguiente parte <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            <p className="text-xs text-brand-accent">El análisis puede consumir tokens del modelo elegido.</p>
+            {result && <div className="rounded-lg border border-brand-gray bg-brand-dark p-4">
+              <p className="mb-2 flex items-center gap-2 text-xs font-bold text-brand-accent">
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> {unsaved[pendingKey] ? 'Resultado sin guardar' : 'Resultado guardado'} · {reviewLabel(part)}
+              </p>
+              <p className="whitespace-pre-wrap leading-relaxed">{result.text}</p>
+              {unsaved[pendingKey] && <button type="button" onClick={() => saveResult(result)} className="mt-3 text-xs font-semibold underline">Guardar resultado</button>}
+            </div>}
+          </div>
+        )}
+        {error && <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-brand-ivory">{error}</p>}
+        {done > 0 && <button type="button" onClick={download}
+          className="inline-flex items-center gap-2 text-xs font-semibold text-brand-accent transition hover:text-brand-ivory">
+          <Download className="h-4 w-4" aria-hidden="true" /> Descargar revisiones guardadas
+        </button>}
+      </div>
     </section>
   );
 }
