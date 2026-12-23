@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import { applyOriginalPdfEdits } from '../src/services/originalPdfEdits.js';
+import { applyOriginalPdfEdits, findPdfEditOverflow } from '../src/services/originalPdfEdits.js';
 
 test('localized edits retain all original pages', async () => {
   const original = await PDFDocument.create();
@@ -10,6 +10,11 @@ test('localized edits retain all original pages', async () => {
     original.addPage([600, 800]).drawText('Página original ' + (i + 1), { x: 50, y: 700, size: 12, font });
   }
   const bytes = await original.save();
+  const overflow = await findPdfEditOverflow({
+    '1:0': { text: 'Texto demasiado largo '.repeat(20), item: { family: 'Helvetica', size: 12, pdfWidth: 20 } },
+    '1:1': { text: 'Bien', item: { family: 'Helvetica', size: 12, pdfWidth: 60 } },
+  });
+  assert.deepEqual(overflow.map((entry) => entry.id), ['1:0']);
   const edited = await applyOriginalPdfEdits(bytes, {
     '5:0': { page: 5, text: 'Texto nuevo', item: { family: 'Helvetica', size: 12, pdfX: 50, pdfY: 700, pdfWidth: 160 } },
   });

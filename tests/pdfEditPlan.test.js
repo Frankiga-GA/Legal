@@ -5,7 +5,7 @@ import { requestsPdfEdit, validatePdfPlan } from '../src/services/pdfEditPlan.js
 const items = { '1:3': { page: 1, original: 'Nombre anterior', item: { size: 12 } } };
 
 test('recognizes conversational edit requests', () => {
-  for (const text of ['Edítame el nombre', 'Corrige el segundo párrafo', 'Hazlo más formal']) {
+  for (const text of ['Edítame el nombre', 'Corrige el segundo párrafo', 'Hazlo más formal', 'mejorar redccion', 'mejorar la redacción']) {
     assert.equal(requestsPdfEdit(text), true);
   }
   assert.equal(requestsPdfEdit('¿Qué dice la página 2?'), false);

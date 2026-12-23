@@ -1,5 +1,20 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 
+export async function findPdfEditOverflow(edits) {
+  const document = await PDFDocument.create();
+  const fonts = {};
+  const overflow = [];
+  for (const [id, edit] of Object.entries(edits)) {
+    const family = edit.fontChoice || edit.item.family;
+    if (!fonts[family]) fonts[family] = await document.embedFont(StandardFonts[family]);
+    const width = fonts[family].widthOfTextAtSize(edit.text, edit.item.size);
+    if (width * 0.75 > edit.item.pdfWidth) {
+      overflow.push({ id, text: edit.text, maxWidth: edit.item.pdfWidth, width });
+    }
+  }
+  return overflow;
+}
+
 // Draw localized visual replacements on a copy of the original pages.
 // This is not redaction. The original text may remain in the PDF content.
 export async function applyOriginalPdfEdits(bytes, edits) {
