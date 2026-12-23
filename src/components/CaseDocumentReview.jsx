@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { askBackend } from '../services/geminiService';
 import { buildReviewParts, completedReview, reviewLabel } from '../services/caseDocumentReview';
+import { isModelAllowed } from '../services/subscriptionStore';
 
 const MODELS = [
   ['groq', 'Groq · gratis'],
@@ -12,10 +13,12 @@ const MODELS = [
   ['deepseek-pro', 'DeepSeek · pago avanzado'],
 ];
 
-export default function CaseDocumentReview({ documents, onSaveReview, canSave, onClose }) {
+export default function CaseDocumentReview({ documents, onSaveReview, canSave, onClose, userPlan }) {
   const [documentId, setDocumentId] = useState('');
   const [partId, setPartId] = useState('');
   const [model, setModel] = useState('groq');
+  const availableModels = MODELS.filter(([id]) => isModelAllowed(id, userPlan));
+  const selectedModel = availableModels.some(([id]) => id === model) ? model : (availableModels[0]?.[0] || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [unsaved, setUnsaved] = useState({});
@@ -51,7 +54,7 @@ export default function CaseDocumentReview({ documents, onSaveReview, canSave, o
   };
 
   const analyze = async () => {
-    if (!part || busy || !canSave) return;
+    if (!part || busy || !canSave || !selectedModel) return;
     setBusy(true);
     setError('');
     try {
@@ -60,11 +63,11 @@ export default function CaseDocumentReview({ documents, onSaveReview, canSave, o
         systemPrompt: 'Eres un asistente de análisis jurídico peruano. Usa el texto proporcionado, distingue hechos de inferencias y no inventes normas ni datos. Responde de forma concisa.',
         fileName: current.doc.name || 'Documento',
         fileText: part.text,
-        provider: model,
+        provider: selectedModel,
         maxOutputTokens: 768,
         temperature: 0.1,
       });
-      const review = { text, model, reviewedAt: new Date().toISOString(), scope: reviewLabel(part) };
+      const review = { text, model: selectedModel, reviewedAt: new Date().toISOString(), scope: reviewLabel(part) };
       setUnsaved((prev) => ({ ...prev, [pendingKey]: review }));
       await saveResult(review);
     } catch (err) {
@@ -139,8 +142,11 @@ export default function CaseDocumentReview({ documents, onSaveReview, canSave, o
             <label className="block space-y-1.5">
               <span className="flex items-center gap-2 text-xs font-semibold text-brand-accent"><Cpu className="h-4 w-4" aria-hidden="true" /> Modelo de IA</span>
               <span className="relative block">
-                <select className={fieldClass} disabled={busy} value={model} onChange={(e) => setModel(e.target.value)}>
-                  {MODELS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                <select className={fieldClass} disabled={busy || !availableModels.length} value={selectedModel} onChange={(e) => setModel(e.target.value)}>
+                  {!availableModels.length && <option value="">Sin modelos disponibles</option>}
+                  {MODELS.map(([id, label]) => <option key={id} value={id} disabled={!isModelAllowed(id, userPlan)}>
+                    {label}{!isModelAllowed(id, userPlan) ? ' · No incluido en tu plan' : ''}
+                  </option>)}
                 </select>
                 {selectArrow}
               </span>
@@ -184,7 +190,7 @@ export default function CaseDocumentReview({ documents, onSaveReview, canSave, o
               <pre className="max-h-64 overflow-auto whitespace-pre-wrap border-t border-brand-gray p-3 text-xs leading-relaxed">{part.text}</pre>
             </details>
             <div className="flex flex-wrap items-center gap-2">
-              <button type="button" disabled={busy || !canSave} onClick={analyze}
+              <button type="button" disabled={busy || !canSave || !selectedModel} onClick={analyze}
                 className="inline-flex items-center gap-2 rounded-lg bg-brand-gold px-4 py-2.5 text-sm font-bold text-brand-black transition hover:opacity-90 disabled:opacity-50">
                 {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Sparkles className="h-4 w-4" aria-hidden="true" />}
                 {busy ? 'Analizando…' : result ? 'Reanalizar parte' : 'Analizar esta parte'}

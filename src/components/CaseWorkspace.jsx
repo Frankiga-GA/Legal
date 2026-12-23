@@ -924,7 +924,7 @@ const CaseWorkspace = ({ caseId, onClose, session, roleContext = null }) => {
                   className="rounded-lg border border-brand-gold/40 px-4 py-2 text-xs font-bold text-brand-gold">
                   Revisión por partes
                 </button>}
-                {showDocumentReview && <CaseDocumentReview documents={documents}
+                {showDocumentReview && <CaseDocumentReview documents={documents} userPlan={userPlan}
                   canSave={canEditCases || canUploadDocs} onSaveReview={saveDocumentReview}
                   onClose={() => setShowDocumentReview(false)} />}
                 {documentUploadStatus && (
