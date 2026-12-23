@@ -73,6 +73,7 @@ import {
 import { uploadDocumentToBackend } from '../services/documentBackendService';
 import AiMessage from './AiMessage';
 import ChatDraftEditor from './ChatDraftEditor';
+import AssistantTemplatePicker from './AssistantTemplatePicker';
 import CitationPanel from './CitationPanel';
 import { collectCitations } from '../utils/citationParser';
 import { friendlyError } from '../utils/errors';
@@ -124,6 +125,8 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
     return typeof window !== 'undefined' ? window.innerWidth >= 1024 : true;
   });
   const [isKnowledgeOpen, setIsKnowledgeOpen] = useState(false);
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+  const [selectedWritingTemplate, setSelectedWritingTemplate] = useState(null);
 
   // Gestión de sesiones (Opción A - Historial)
   const [sessions, setSessions] = useState([]);
@@ -190,6 +193,8 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
   // Carga mensajes cuando cambia la sesión activa o el asistente
   useEffect(() => {
     if (!currentSessionId) return;
+    setSelectedWritingTemplate(null);
+    setTemplatePickerOpen(false);
     let cancelled = false;
     (async () => {
       const { messages: stored, error: loadError } = await loadGlobalChats(
@@ -332,11 +337,13 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
       ? { fileName: attachedFile.name, fileText: attachedFile.text, isImage: attachedFile.isImage }
       : null;
     const rawQuestion = input.trim();
+    const writingTemplate = selectedWritingTemplate;
     const question = rawQuestion || (fileContext ? (fileContext.isImage ? 'Analiza esta imagen adjunta.' : 'Analiza este documento adjunto.') : '');
     if (!question || isThinking) return;
 
     setHasInteracted(true);
     setInput('');
+    setSelectedWritingTemplate(null);
     setIsThinking(true);
     setError('');
 
@@ -374,9 +381,12 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
       const { contextPrompt, sources: agentDocSources } = greeting
         ? { contextPrompt: '', sources: [] }
         : buildKnowledgeContext(activeAssistant?.id || null, question);
-      const systemPrompt = greeting
+      const baseWithKnowledge = greeting
         ? `Eres ${activeAssistant?.name || 'LUSTI'}. Responde al saludo de forma natural y breve en español.`
         : contextPrompt ? `${baseSystemPrompt}\n\n${contextPrompt}` : baseSystemPrompt;
+      const systemPrompt = writingTemplate
+        ? `${baseWithKnowledge}\n\nPlantilla seleccionada: ${writingTemplate.title}. Usa esta estructura como guía. Sustituye los campos con datos confirmados del chat y marca los faltantes por confirmar. No inventes hechos ni citas.\n${writingTemplate.prompt}`
+        : baseWithKnowledge;
 
       // Enriquecimiento con El Peruano si aplica
       const legalContext = await searchLegalContext(question);
@@ -619,6 +629,11 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
         </div>
 
         <div className="flex items-center gap-2">
+          <button type="button" onClick={() => setTemplatePickerOpen(true)}
+            title="Plantillas del asistente" aria-label="Plantillas del asistente"
+            className="flex items-center gap-1.5 rounded-xl border border-white/[0.08] px-2 py-1.5 text-xs text-brand-accent hover:text-brand-ivory sm:px-3">
+            <FileText className="h-4 w-4" /><span className="hidden sm:inline">Plantillas</span>
+          </button>
           {/* Botón Documentos base (Opción 2) */}
           <button
             type="button"
@@ -803,6 +818,13 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
         onClose={() => setCitationPanelOpen(false)}
         citations={allCitations}
       />
+      {templatePickerOpen && <AssistantTemplatePicker assistant={activeAssistant}
+        onClose={() => setTemplatePickerOpen(false)}
+        onSelect={(template) => {
+          setSelectedWritingTemplate(template);
+          setInput(`Prepara un borrador de ${template.title} con los datos disponibles. `);
+          setTemplatePickerOpen(false);
+        }} />}
 
       {/* MODAL DE VISTA PREVIA DE TEXTO DEL DOCUMENTO BASE */}
       {previewDoc && (
