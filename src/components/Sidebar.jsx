@@ -76,7 +76,7 @@ const Sidebar = ({ activeTab, setActiveTab, onHome, onLogout, userEmail, roleCon
   ];
 
   return (
-    <div className={`relative z-20 flex h-screen flex-col bg-brand-dark transition-all duration-200 ${collapsed ? 'w-[88px] p-4' : 'w-[272px] p-8'}`}>
+    <div className={`relative z-20 flex h-full min-h-0 flex-col bg-brand-dark transition-all duration-200 ${collapsed ? 'w-[88px] p-4' : 'w-[min(272px,85vw)] p-4 md:p-8'}`}>
       <div className={`mb-8 flex items-start justify-between gap-3 ${collapsed ? 'flex-col items-center' : ''}`}>
         <div
           onClick={onHome}
@@ -108,7 +108,7 @@ const Sidebar = ({ activeTab, setActiveTab, onHome, onLogout, userEmail, roleCon
         ) : null}
       </div>
 
-      <nav className="flex-1 space-y-6">
+      <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto custom-scrollbar">
         <MenuGroup
           title="Trabajo diario"
           items={primaryItems}
@@ -126,7 +126,7 @@ const Sidebar = ({ activeTab, setActiveTab, onHome, onLogout, userEmail, roleCon
         />
       </nav>
 
-      <div className="mt-auto space-y-3 border-t border-white/[0.08] pt-6">
+      <div className="mt-auto shrink-0 space-y-3 border-t border-white/[0.08] pt-4">
         <div className={`flex ${collapsed ? 'justify-center' : 'justify-end'}`}>
           <ThemeToggle size="sm" />
         </div>

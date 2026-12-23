@@ -579,10 +579,10 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
   const activeKnowledgeCount = knowledgeDocs.filter((d) => d.active).length;
 
   return (
-    <div className="flex h-screen flex-col bg-brand-black text-brand-ivory overflow-hidden">
+    <div className="flex h-full min-h-0 min-w-0 flex-col bg-brand-black text-brand-ivory overflow-hidden">
       {/* HEADER SUPERIOR */}
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] bg-brand-dark px-4 py-3 z-30">
-        <div className="flex items-center gap-2.5">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-brand-dark px-2 py-2 z-30 sm:gap-3 sm:px-4 sm:py-3">
+        <div className="flex min-w-0 items-center gap-1 sm:gap-2.5">
           <button
             type="button"
             onClick={onBack}
@@ -596,7 +596,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
           {/* Toggle Sidebar Historial (Opción A) */}
           <button
             type="button"
-            onClick={() => setIsSidebarOpen((prev) => !prev)}
+            onClick={() => { setIsSidebarOpen((prev) => !prev); setIsKnowledgeOpen(false); }}
             className={`rounded-lg p-2 transition-colors ${isSidebarOpen
               ? 'bg-brand-gold/15 text-brand-gold'
               : 'text-brand-accent hover:bg-white/[0.05] hover:text-brand-ivory'
@@ -622,7 +622,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
           {/* Botón Documentos base (Opción 2) */}
           <button
             type="button"
-            onClick={() => setIsKnowledgeOpen((prev) => !prev)}
+            onClick={() => { setIsKnowledgeOpen((prev) => !prev); if (window.innerWidth < 1280) setIsSidebarOpen(false); }}
             className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all shadow-sm ${isKnowledgeOpen
                 ? 'border-brand-gold bg-brand-gold text-brand-black'
                 : activeKnowledgeCount > 0
@@ -658,7 +658,7 @@ const GlobalChat = ({ onBack, userId, userEmail }) => {
               ) : (
                 <Bot className="h-3.5 w-3.5 text-brand-gold" />
               )}
-              <span className="text-xs font-medium text-brand-gold truncate max-w-[140px]">
+              <span className="text-xs font-medium text-brand-gold truncate max-w-[85px] sm:max-w-[140px]">
                 {activeAssistant.name}
               </span>
             </div>
@@ -888,7 +888,7 @@ const ChatHistorySidebar = ({
   };
 
   return (
-    <aside className="w-64 sm:w-72 border-r border-white/[0.08] bg-brand-dark flex flex-col h-full shrink-0 z-20">
+    <aside className="absolute inset-y-0 left-0 w-[min(85vw,18rem)] xl:static border-r border-white/[0.08] bg-brand-dark flex flex-col h-full shrink-0 z-20 shadow-xl">
       {/* Cabecera del historial */}
       <div className="p-3 border-b border-white/[0.06] space-y-2.5">
         <div className="flex items-center justify-between">
@@ -1045,7 +1045,7 @@ const AgentKnowledgeDrawer = ({
   const activeCount = documents.filter((d) => d.active).length;
 
   return (
-    <aside className="w-80 sm:w-96 border-l border-white/[0.08] bg-brand-dark flex flex-col h-full shrink-0 z-20 shadow-2xl transition-all duration-300">
+    <aside className="absolute inset-y-0 right-0 w-[min(92vw,24rem)] xl:static border-l border-white/[0.08] bg-brand-dark flex flex-col h-full shrink-0 z-20 shadow-2xl transition-all duration-300">
       {/* Header del drawer */}
       <div className="p-4 border-b border-white/[0.08] flex items-center justify-between">
         <div className="flex items-center gap-2.5">

@@ -752,13 +752,13 @@ const CaseWorkspace = ({ caseId, onClose, session, roleContext = null }) => {
 
   return (
     <>
-      <div className="relative flex h-full flex-col md:flex-row overflow-hidden bg-brand-black text-brand-ivory">
+      <div className="relative flex h-full flex-col lg:flex-row overflow-hidden bg-brand-black text-brand-ivory">
 
         {/* LEFT COLUMN: Case Details */}
-        <div className="flex w-full min-h-0 flex-col border-r border-white/[0.08] bg-brand-dark md:w-3/5 lg:w-[60%]">
+        <div className="flex w-full min-h-0 min-w-0 flex-col border-r border-white/[0.08] bg-brand-dark lg:w-[60%]">
 
           {/* Header */}
-          <div className="border-b border-white/[0.08] px-6 py-4 shrink-0 flex items-center justify-between">
+          <div className="border-b border-white/[0.08] px-3 py-3 sm:px-6 sm:py-4 shrink-0 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-4">
               <button
                 onClick={onClose}
@@ -788,11 +788,11 @@ const CaseWorkspace = ({ caseId, onClose, session, roleContext = null }) => {
               {canShareCases && (
                 <button
                   onClick={() => setShowShareModal(true)}
-                  className="hidden md:flex items-center gap-2 rounded-lg border border-brand-gold/20 bg-brand-gold/[0.08] px-4 py-2 text-xs font-bold text-brand-gold hover:bg-brand-gold/[0.15] transition-colors"
+                  className="flex items-center gap-2 rounded-lg border border-brand-gold/20 bg-brand-gold/[0.08] px-2 py-2 text-xs font-bold text-brand-gold hover:bg-brand-gold/[0.15] transition-colors sm:px-4"
                   title="Compartir Expediente"
                 >
                   <Users className="h-4 w-4" />
-                  Compartir
+                  <span className="hidden sm:inline">Compartir</span>
                 </button>
               )}
 
@@ -1300,7 +1300,7 @@ const CaseWorkspace = ({ caseId, onClose, session, roleContext = null }) => {
         </div>
 
         {/* RIGHT COLUMN: AI Chat Contextual */}
-        <div className={`absolute inset-0 z-50 h-full w-full flex-col bg-brand-black md:static md:w-2/5 lg:w-[40%] md:flex ${mobileAiOpen ? 'flex' : 'hidden'}`}>
+        <div className={`absolute inset-0 z-50 h-full w-full flex-col bg-brand-black lg:static lg:w-[40%] lg:flex ${mobileAiOpen ? 'flex' : 'hidden'}`}>
           <div className="flex items-center gap-3 border-b border-white/[0.08] bg-brand-dark px-6 py-4 shadow-sm shrink-0">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white/[0.04] text-brand-ivory border border-white/[0.08]">
               {activeAssistant?.avatarUrl ? (
@@ -1322,7 +1322,7 @@ const CaseWorkspace = ({ caseId, onClose, session, roleContext = null }) => {
                 Contexto: {caseData.id}{activeAssistant ? ` · Agente: ${activeAssistant.name}` : ' · Asistente General'}
               </p>
             </div>
-            <button onClick={() => setMobileAiOpen(false)} className="md:hidden flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] text-brand-accent hover:bg-white/[0.04]">
+            <button onClick={() => setMobileAiOpen(false)} className="lg:hidden flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] text-brand-accent hover:bg-white/[0.04]">
               <X className="h-4 w-4" />
             </button>
             {caseCitations.length > 0 && (
@@ -1619,7 +1619,7 @@ const CaseWorkspace = ({ caseId, onClose, session, roleContext = null }) => {
         {!mobileAiOpen && (
           <button
             onClick={() => setMobileAiOpen(true)}
-            className="absolute bottom-6 right-6 z-40 md:hidden flex h-14 w-14 items-center justify-center rounded-full bg-brand-gold text-brand-black shadow-2xl shadow-brand-gold/20"
+            className="absolute bottom-6 right-6 z-40 lg:hidden flex h-14 w-14 items-center justify-center rounded-full bg-brand-gold text-brand-black shadow-2xl shadow-brand-gold/20"
           >
             <Bot className="h-6 w-6" />
           </button>

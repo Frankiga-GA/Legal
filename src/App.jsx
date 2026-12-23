@@ -485,7 +485,7 @@ function App() {
 
   return (
     <ErrorBoundary>
-    <div className="flex h-screen bg-brand-black text-brand-ivory relative selection:bg-brand-gold/30 overflow-hidden font-sans">
+    <div className="flex h-[100dvh] min-h-0 bg-brand-black text-brand-ivory relative selection:bg-brand-gold/30 overflow-hidden font-sans">
       {/* Noise Overlay */}
       <div className="fixed inset-0 noise-bg pointer-events-none z-50"></div>
       
@@ -528,7 +528,7 @@ function App() {
         </div>
       )}
 
-      <main className="flex-1 overflow-hidden relative z-10 bg-brand-black">
+    <main className="flex-1 min-w-0 min-h-0 overflow-hidden relative z-10 bg-brand-black">
         <div className="h-full w-full pt-16 md:pt-0 overflow-hidden flex flex-col">
           <div className="flex-1 overflow-y-auto custom-scrollbar">
             <Suspense fallback={

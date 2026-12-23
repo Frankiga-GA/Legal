@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Download } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { askBackend, cleanAssistantText } from '../services/geminiService';
@@ -66,18 +67,18 @@ export default function ChatDraftEditor({ initialText, onClose, onChange, provid
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4" role="dialog" aria-modal="true" aria-label="Editar borrador">
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col gap-4 rounded-2xl border border-brand-gray bg-brand-dark p-5 text-brand-ivory shadow-xl">
+  return createPortal(
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-2 sm:p-4" role="dialog" aria-modal="true" aria-label="Editar borrador">
+      <div className="flex max-h-[calc(100dvh-1rem)] w-full min-w-0 max-w-3xl flex-col gap-3 overflow-y-auto rounded-2xl border border-brand-gray bg-brand-dark p-3 text-brand-ivory shadow-xl sm:gap-4 sm:p-5">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold">Editar borrador</h2>
           <button type="button" onClick={onClose} aria-label="Cerrar editor"><X className="h-5 w-5" /></button>
         </div>
         <p className="text-xs text-brand-accent">Revisa los datos antes de usar el escrito. Los cambios se conservan mientras este chat esté abierto.</p>
         <textarea value={text} disabled={busy} onChange={(event) => { setText(event.target.value); onChange(event.target.value); }}
-          className="min-h-[40vh] w-full resize-y rounded-xl border border-brand-gray bg-black/15 p-4 text-sm outline-none focus:border-brand-gold"
+          className="min-h-[25dvh] w-full shrink-0 resize-y rounded-xl border border-brand-gray bg-black/15 p-3 text-sm outline-none focus:border-brand-gold sm:min-h-[40vh] sm:p-4"
           aria-label="Texto del borrador" />
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
           <input value={instruction} onChange={(event) => setInstruction(event.target.value)}
             placeholder="Pide a la IA un cambio, por ejemplo, hazlo más formal"
             className="min-w-0 flex-1 rounded-lg border border-brand-gray bg-black/15 px-3 py-2 text-sm" />
@@ -98,6 +99,7 @@ export default function ChatDraftEditor({ initialText, onClose, onChange, provid
           ))}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

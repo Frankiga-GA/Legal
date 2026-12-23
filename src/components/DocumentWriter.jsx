@@ -234,10 +234,10 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-      <div className="relative flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border border-white/[0.08] bg-brand-dark shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-2 sm:p-4">
+      <div className="relative flex max-h-[calc(100dvh-1rem)] min-h-0 w-full min-w-0 max-w-3xl flex-col rounded-2xl border border-white/[0.08] bg-brand-dark shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] px-3 py-3 sm:px-6 sm:py-4">
           <h2 className="text-lg font-bold text-brand-ivory">
             {step === 'select' ? 'Redactar Escrito' : template?.title || 'Redactar Escrito'}
           </h2>
@@ -247,7 +247,7 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-4">
+        <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-4 sm:p-6">
           {error && (
             <div className="rounded-lg border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-300">{error}</div>
           )}
@@ -367,7 +367,7 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
               <textarea
                 value={editedText}
                 onChange={(e) => setEditedText(e.target.value)}
-                className="w-full min-h-[400px] rounded-xl border border-white/[0.08] bg-brand-black/50 p-5 text-sm text-brand-ivory font-mono leading-relaxed focus:border-brand-gold/40 focus:outline-none resize-y"
+                className="w-full min-h-[35dvh] rounded-xl border border-white/[0.08] bg-brand-black/50 p-3 text-sm text-brand-ivory font-mono leading-relaxed focus:border-brand-gold/40 focus:outline-none resize-y sm:min-h-[400px] sm:p-5"
                 spellCheck={false}
               />
               <div className="flex flex-wrap gap-3 pt-2">
