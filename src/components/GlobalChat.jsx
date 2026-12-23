@@ -72,6 +72,7 @@ import {
 } from '../services/agentKnowledgeStore';
 import { uploadDocumentToBackend } from '../services/documentBackendService';
 import AiMessage from './AiMessage';
+import ChatDraftEditor from './ChatDraftEditor';
 import CitationPanel from './CitationPanel';
 import { collectCitations } from '../utils/citationParser';
 import { friendlyError } from '../utils/errors';
@@ -1700,6 +1701,8 @@ const AttachmentChip = ({ attachedFile, onRemove }) => {
 // =============================================================================
 const MessageBubble = ({ role, content, pending, agentSources, assistant, onEdit, onDelete }) => {
   const isUser = role === 'user';
+  const [draftOpen, setDraftOpen] = useState(false);
+  const [draftText, setDraftText] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState(content);
   const editRef = useRef(null);
@@ -1833,7 +1836,16 @@ const MessageBubble = ({ role, content, pending, agentSources, assistant, onEdit
               </span>
             </div>
           ) : !isUser ? (
-            <AiMessage content={content} author="ai" />
+            <>
+              <AiMessage content={content} author="ai" />
+              {content && (
+                <button type="button" onClick={() => setDraftOpen(true)}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-brand-gray px-2.5 py-1.5 text-xs text-brand-accent hover:text-brand-ivory">
+                  <Pencil className="h-3.5 w-3.5" /> Editar y descargar
+                </button>
+              )}
+              {draftOpen && <ChatDraftEditor initialText={draftText ?? content} onChange={setDraftText} onClose={() => setDraftOpen(false)} />}
+            </>
           ) : (
             <p className="whitespace-pre-wrap font-light">{content}</p>
           )}
