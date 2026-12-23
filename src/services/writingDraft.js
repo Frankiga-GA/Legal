@@ -27,3 +27,16 @@ export const buildWritingValues = (caseData = {}, firm = {}, templateId = '') =>
 
 export const fillWritingPrompt = (prompt, values) => String(prompt || '').replace(/\{\{(\w+)\}\}/g,
   (_, key) => clean(values[key]) || `[Por confirmar: ${key}]`);
+
+export const buildWritingQuestion = (template, values, tone = 'Técnico y Persuasivo', includeJurisprudence = false) => {
+  const citations = includeJurisprudence
+    ? '\nIncluye jurisprudencia o doctrina pertinente solo si puedes identificarla con precisión a partir de las fuentes disponibles. Marca las citas pendientes de verificar.'
+    : '';
+  return `Genera un documento legal profesional en español peruano para revisión del abogado.
+Tono del escrito: ${tone}.
+Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos, citas ni hechos. Marca los datos que falten como [Por confirmar].${citations}
+Devuelve solo el texto del documento. Puedes usar negritas para nombres y títulos.
+
+Plantilla a seguir:
+${fillWritingPrompt(template.prompt, values)}`;
+};

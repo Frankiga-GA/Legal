@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'vite';
 
 test('each base assistant retrieves only relevant active excerpts within the limit', async () => {
-  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
+  const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false },
+    optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom' });
   const previousWindow = globalThis.window;
   const previousStorage = globalThis.localStorage;
   try {

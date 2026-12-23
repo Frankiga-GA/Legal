@@ -1,292 +1,14 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState } from 'react';
 import { FileText, Gavel, Shield, Mail, Loader2, Check, X, PenLine, Search } from 'lucide-react';
 import { askGeminiAboutCase } from '../services/geminiService';
 import DocumentPdfExport from './DocumentPdfExport';
 import { exportToDocx } from '../services/docxExportService';
 import { loadAllPreferencesAsync } from '../services/userPreferencesStore';
 import { supabase } from '../utils/supabase';
-import { buildWritingValues, fillWritingPrompt } from '../services/writingDraft';
-import { EXTRA_WRITING_FIELDS, EXTRA_WRITING_TEMPLATES } from '../data/writingTemplatesExtra';
+import { buildWritingValues, buildWritingQuestion } from '../services/writingDraft';
+import { EXTRA_WRITING_FIELDS } from '../data/writingTemplatesExtra';
+import { WRITING_TEMPLATES, getWritingTemplate } from '../data/writingDraftTemplates';
 import { normalizeCatalogText } from '../data/writingCatalog';
-
-// Inline templates para evitar dependencia de import
-const INLINE_TEMPLATES = [
-  {
-    id: 'demanda-alimentos',
-    title: 'Demanda de Alimentos',
-    description: 'Solicitud de pensión alimenticia para menores',
-    icon: 'Shield',
-    prompt: `Redacta una DEMANDA DE ALIMENTOS muy extensa, formal y sumamente detallada, propia de un estudio jurídico especializado en Derecho de Familia en Perú.
-
-DATOS DEL DEMANDANTE (Representante del menor):
-- Nombre: {{cliente}}
-- DNI: {{dni}}
-
-DATOS DEL DEMANDADO:
-- Nombre: {{demandado}}
-- Domicilio: {{domicilioDemandado}}
-
-DATOS ESPECÍFICOS A DESARROLLAR:
-- Monto solicitado: {{montoSolicitado}}
-- Gastos del menor (Estado de necesidad): {{gastosMenor}}
-- Ingresos del demandado (Capacidad económica): {{ingresosDemandado}}
-
-INSTRUCCIONES DE REDACCIÓN PARA LA IA (MUY IMPORTANTE):
-1. NO te limites a copiar y pegar los datos. Desarrolla y "llena" los fundamentos. Argumenta jurídicamente por qué es necesario el monto, hablando del estado de necesidad del menor y la capacidad del demandado (principio de proporcionalidad).
-2. Debes incluir y citar obligatoriamente artículos del Código Civil (ej. Art. 472 concepto de alimentos, Art. 481 proporcionalidad) y del Código de los Niños y Adolescentes (Art. 92).
-3. Escribe al menos 3 o 4 párrafos en "Fundamentos de Hecho", redactados con elocuencia y fuerza legal.
-
-REGLAS DE FORMATO OBLIGATORIAS:
-1. AUTORIDAD:
-SEÑOR JUEZ DE PAZ LETRADO:
-
-2. APERSONAMIENTO:
-{{cliente}}, identificado con DNI N° {{dni}}, con domicilio procesal en {{domicilioProcesal}}; a Usted respetuosamente digo:
-
-4. ESTRUCTURA (Debe contener estos apartados en Romanos y bien detallados):
-I. PETITORIO
-[Redactar el petitorio claro y directo solicitando {{montoSolicitado}} a favor del menor...]
-
-II. FUNDAMENTOS DE HECHO
-[Desarrollar ampliamente la relación paterno-filial, el estado de necesidad del menor en base a {{gastosMenor}}, y la holgada o suficiente capacidad económica del demandado en base a {{ingresosDemandado}}...]
-
-III. FUNDAMENTOS JURÍDICOS
-[Desarrollar la base legal, citando los Códigos y la Constitución...]
-
-IV. MONTO DEL PETITORIO
-[Reiterar el monto: {{montoSolicitado}}]
-
-V. VÍA PROCEDIMENTAL
-[Indicar que corresponde a la vía del Proceso Único, Ley N° 27337 y modificatorias...]
-
-VI. MEDIOS PROBATORIOS
-[Listar enumeradamente la Partida de Nacimiento, boletas, etc.]
-
-VII. ANEXOS
-[Listar 1-A Copia de DNI, 1-B Partida de Nacimiento, etc.]
-
-POR TANTO:
-A Usted Señor Juez solicito admitir a trámite la presente demanda, declararla fundada en su oportunidad, con expresa condena de costos y costas.`,
-  },
-  {
-    id: 'contradiccion-mandato',
-    title: 'Contradicción a Mandato Ejecutivo',
-    description: 'Defensa ante una ejecución (ej. Letra de Cambio, Pagaré)',
-    icon: 'Gavel',
-    prompt: `Redacta un escrito de CONTRADICCIÓN AL MANDATO EJECUTIVO dirigido al JUZGADO {{juzgado}}.
-
-DATOS DEL DEMANDADO (Cliente):
-- Nombre: {{cliente}}
-- DNI: {{dni}}
-- Demandante: {{demandado}}
-- Título valor: {{tituloValor}}
-- Fundamento: {{fundamentoContradiccion}}
-
-REGLAS DE FORMATO OBLIGATORIAS:
-1. SUMILLA EXACTA:
-EXPEDIENTE: {{expedienteNumero}}
-ESPECIALISTA: {{especialista}}
-CUADERNO: PRINCIPAL
-ESCRITO: [CONFIRMAR]
-SUMILLA: FORMULO CONTRADICCIÓN A MANDATO EJECUTIVO
-
-2. AUTORIDAD: "SEÑOR JUEZ DEL JUZGADO {{juzgado}}:"
-
-3. APERSONAMIENTO: "{{cliente}}, identificado con DNI N° {{dni}}, señalando domicilio procesal en {{domicilioProcesal}}, en el proceso seguido por {{demandado}}; a Usted respetuosamente digo:"
-
-4. ESTRUCTURA:
-I. PETITORIO (Solicito se declare fundada la contradicción por {{motivoContradiccion}})
-II. FUNDAMENTOS DE HECHO (Desarrollar detalladamente: {{fundamentoContradiccion}})
-III. FUNDAMENTOS JURÍDICOS
-IV. MEDIOS PROBATORIOS (Enumerar 1. El mérito de la Letra, etc.)
-V. ANEXOS (Enumerar 1-A Copia de DNI, 1-B Tasa judicial, etc.)
-
-POR TANTO:
-A Usted Señor Juez solicito admitir el presente escrito.`,
-  },
-  {
-    id: 'recurso-apelacion',
-    title: 'Recurso de Apelación',
-    description: 'Apelación contra sentencia o auto',
-    icon: 'FileText',
-    prompt: `Redacta un RECURSO DE APELACIÓN dirigido al JUZGADO {{juzgado}}.
-
-DATOS:
-- Apelante: {{cliente}}, DNI: {{dni}}
-- Resolución Apelada: {{numeroResolucion}} de fecha {{fechaResolucion}}
-- Agravio: {{agravioPrincipal}}
-
-REGLAS DE FORMATO OBLIGATORIAS:
-1. SUMILLA EXACTA:
-EXPEDIENTE: {{expedienteNumero}}
-ESPECIALISTA: {{especialista}}
-CUADERNO: PRINCIPAL
-ESCRITO: [CONFIRMAR]
-SUMILLA: INTERPONGO RECURSO DE APELACIÓN
-
-2. AUTORIDAD: "SEÑOR JUEZ DEL JUZGADO {{juzgado}}:"
-
-3. APERSONAMIENTO: "{{cliente}}, identificado con DNI N° {{dni}}, en los seguidos por el expediente de la referencia; a Usted respetuosamente digo:"
-
-4. ESTRUCTURA:
-I. PETITORIO (Revocar o anular la Resolución {{numeroResolucion}})
-II. EXPRESIÓN DE AGRAVIOS (Desarrollar: {{agravioPrincipal}})
-III. ERRORES DE HECHO Y DERECHO
-IV. FUNDAMENTACIÓN JURÍDICA
-V. ANEXOS (1-A Copia de DNI, 1-B Tasa judicial por apelación)
-
-POR TANTO:
-A Usted Señor Juez solicito conceder la apelación.`,
-  },
-  {
-    id: 'demanda-desalojo',
-    title: 'Demanda de Desalojo',
-    description: 'Desalojo por falta de pago u ocupación precaria',
-    icon: 'Gavel',
-    prompt: `Redacta una DEMANDA DE DESALOJO por {{tipoDemanda}} dirigida al JUZGADO {{juzgado}} de {{distritoJudicial}}.
-
-DATOS DEL DEMANDANTE:
-- Nombre: {{cliente}}
-- DNI/RUC: {{dni}}
-- Domicilio procesal: {{domicilioProcesal}}
-
-DATOS DEL DEMANDADO:
-- Nombre: {{demandado}}
-- Domicilio: {{domicilioDemandado}}
-
-DATOS DEL INMUEBLE:
-- Dirección: {{inmueble}}
-- Descripción: {{descripcionInmueble}}
-
-RELACIÓN CONTRACTUAL:
-- Tipo de contrato: {{tipoContrato}}
-- Fecha de inicio: {{fechaInicio}}
-- Fecha de vencimiento: {{fechaVencimiento}}
-- Monto de renta mensual: {{montoRenta}}
-- {{detallesIncumplimiento}}
-
-Escribe la demanda en formato profesional con los siguientes títulos numerados en romanos:
-I. DEMANDANTE
-II. DEMANDADO
-III. PETITORIO
-IV. FUNDAMENTOS DE HECHO
-V. FUNDAMENTOS DE DERECHO
-VI. MONTO DEL PETITORIO
-VII. VÍA PROCEDIMENTAL
-VIII. MEDIOS PROBATORIOS
-IX. ANEXOS`,
-  },
-  {
-    id: 'carta-notarial',
-    title: 'Carta Notarial',
-    description: 'Requiere pago, desalojo o cese de actividad',
-    icon: 'Mail',
-    prompt: `Redacta una CARTA NOTARIAL sumamente extensa, detallada y de muy alto nivel jurídico en Perú. Inspírate en el estilo de los mejores estudios de abogados corporativos.
-
-DATOS DEL DESTINATARIO:
-- Dirigida a: {{destinatario}}
-- Domicilio: {{domicilioDestinatario}}
-
-DATOS DEL REMITENTE (Cliente):
-- De: {{cliente}}
-- Identificado con {{tipoDocumento}} N° {{dni}}
-- Domicilio: {{domicilioCliente}}
-
-ASUNTO PRINCIPAL / MATERIA:
-{{asuntoCarta}}
-
-HECHOS Y FUNDAMENTOS A DESARROLLAR:
-{{cuerpoCarta}}
-
-PLAZO: {{plazoDias}} días hábiles.
-TIPO DE INTIMACIÓN: {{tipoIntimacion}}.
-
-INSTRUCCIONES DE REDACCIÓN PARA LA IA (MUY IMPORTANTE):
-El documento final debe ser largo, formal y contundente. Usa un lenguaje técnico-jurídico estricto. DEBES utilizar la siguiente estructura obligatoria, rellenando con argumentos sólidos, lógica jurídica y artículos de ley peruanos reales y pertinentes al caso:
-
-CARTA NOTARIAL
-[Añadir 2 o 3 líneas de título central describiendo el objetivo, ej: "REQUERIMIENTO DE PAGO Y RESOLUCIÓN DE CONTRATO / INVITACIÓN A CONCILIACIÓN"]
-
-[Nombre del Destinatario: {{destinatario}}]
-[Dirección: {{domicilioDestinatario}}]
-
-Estimados señores (o señor/a):
-
-I. ANTECEDENTES Y HECHOS RELEVANTES
-[Desarrollar los hechos en varios sub-puntos numerados, ej: 1.1., 1.2., 1.3., detallando cronológicamente el vínculo jurídico, las obligaciones, y el incumplimiento. Sé muy exhaustivo].
-
-II. MARCO NORMATIVO APLICABLE
-[Citar al menos 3 o 4 artículos específicos (Código Civil, Constitución, leyes especiales según el caso), numerados como 2.1., 2.2., explicando cómo se aplican al caso concreto y cómo el destinatario los está vulnerando].
-
-III. RESPONSABILIDAD JURÍDICA Y DAÑOS
-[Explicar los daños generados (daño emergente, lucro cesante, daño moral, etc.) y la responsabilidad civil, penal o administrativa que recae sobre el destinatario].
-
-IV. INTIMACIÓN FORMAL Y REQUERIMIENTO
-Por medio de la presente carta notarial, INTIMO FORMALMENTE a usted(es) a:
-[Listar las exigencias de forma imperativa y numerada, ej: 4.1. PAGAR DE INMEDIATO..., 4.2. ABSTENERSE DE..., 4.3. CUMPLIR CON...].
-
-V. PLAZO Y APERCIBIMIENTO
-Para ello, otorgo un plazo de {{plazoDias}} DÍAS HÁBILES contados desde la recepción de la presente.
-CUMPLIDO EL PLAZO y de no tener respuesta favorable, procederé de inmediato a:
-[Listar las acciones legales que se tomarán, ej: 5.1. Iniciar acción civil de indemnización por daños y perjuicios, 5.2. Formular denuncia penal, 5.3. Solicitar medidas cautelares y embargos, etc.].
-
-Vencido dicho plazo, asumirá(n) la plena responsabilidad por las consecuencias jurídicas, administrativas y patrimoniales que ello pudiera acarrear. La presente carta notarial servirá como medio probatorio en caso de iniciar las acciones legales correspondientes.
-
-Atentamente,
-
-DATOS DE CONTACTO:
-Domicilio: {{domicilioCliente}}`,
-  },
-  {
-    id: 'escrito-personalizado',
-    title: 'Escrito Libre / Personalizado',
-    description: 'Redacta cualquier tipo de escrito, contrato, absolución o medida cautelar',
-    icon: 'PenLine',
-    prompt: `Redacta un documento jurídico formal denominado {{tipoDocumentoLibre}} de alta calidad para el sistema judicial peruano.
-
-DATOS PRINCIPALES:
-- Título o Tipo de Escrito: {{tipoDocumentoLibre}}
-- Cliente / Solicitante: {{cliente}}
-- DNI: {{dni}}
-- Juzgado / Autoridad: {{juzgado}}
-- Expediente N°: {{expedienteNumero}}
-- Sumilla u Objetivo: {{sumillaLibre}}
-
-INSTRUCCIONES Y DETALLES DEL CASO:
-{{instruccionesDetalladas}}
-
-REGLAS DE FORMATO OBLIGATORIAS:
-1. SUMILLA EXACTA AL INICIO:
-EXPEDIENTE: {{expedienteNumero}}
-ESPECIALISTA: {{especialista}}
-CUADERNO: PRINCIPAL
-SUMILLA: {{sumillaLibre}}
-
-2. AUTORIDAD: "SEÑOR JUEZ DEL {{juzgado}}:" (o la autoridad competente según el tipo de documento).
-
-3. APERSONAMIENTO: "{{cliente}}, identificado con DNI N° {{dni}}, a Usted respetuosamente digo:"
-
-4. ESTRUCTURA COMPLETA:
-I. PETITORIO
-II. FUNDAMENTOS DE HECHO (Desarrollar amplia y elocuentemente en base a: {{instruccionesDetalladas}})
-III. FUNDAMENTOS JURÍDICOS (Citar normas del Código Procesal Civil, Código Civil o Constitución peruana aplicables)
-IV. MEDIOS PROBATORIOS
-V. ANEXOS
-
-POR TANTO:
-A Usted solicito proveer conforme a ley.`,
-  }
-];
-
-const legacyCategories = {
-  'demanda-alimentos': 'Familia', 'contradiccion-mandato': 'Civil', 'recurso-apelacion': 'Trámite general',
-  'demanda-desalojo': 'Civil', 'carta-notarial': 'Trámite general', 'escrito-personalizado': 'Personalizado',
-};
-const WRITING_TEMPLATES = [
-  ...INLINE_TEMPLATES.map((template) => ({ ...template, category: legacyCategories[template.id] })),
-  ...EXTRA_WRITING_TEMPLATES,
-];
-const getWritingTemplate = (id) => WRITING_TEMPLATES.find((t) => t.id === id);
 
 const ICON_MAP = { FileText, Gavel, Shield, Mail, PenLine };
 
@@ -303,9 +25,9 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
   const [step, setStep] = useState('select');
   const [selectedTemplateId, setSelectedTemplateId] = useState(null);
   const [customValues, setCustomValues] = useState({});
-  const [generatedText, setGeneratedText] = useState('');
   const [editedText, setEditedText] = useState('');
   const [generating, setGenerating] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   
   // Nuevas funciones
@@ -327,11 +49,12 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
 
   const handleDownloadPdf = async () => {
     try {
+      setError(null);
       setIsExportingPdf(true);
 
       // Siempre buscar el perfil fresco desde Supabase en el momento de generar
-      const { data: sessionData } = await supabase.auth.getSession();
-      const userId = sessionData?.session?.user?.id;
+      const sessionResult = await supabase?.auth?.getSession();
+      const userId = sessionResult?.data?.session?.user?.id;
       let freshProfile = firmProfile; // fallback al prop si falla
 
       if (userId) {
@@ -361,6 +84,7 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
       setTimeout(() => URL.revokeObjectURL(url), 100);
     } catch (err) {
       console.error('Error al exportar PDF:', err);
+      setError('No se pudo exportar el PDF. Intenta nuevamente.');
     } finally {
       setIsExportingPdf(false);
     }
@@ -413,14 +137,11 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
     instruccionesDetalladas: 'Hechos e instrucciones adicionales',
   };
 
-  const variables = useMemo(() => {
-    if (!template) return [];
-    return extractVariables(template.prompt).map((v) => ({
+  const variables = template ? extractVariables(template.prompt).map((v) => ({
       name: v,
       label: VARIABLE_LABELS[v] || v,
       value: allValues[v] || '',
-    }));
-  }, [template, allValues]);
+    })) : [];
   const filledVariables = variables.filter((item) => item.value);
   const missingVariables = variables.filter((item) => !item.value);
   const renderVariable = (v) => (
@@ -442,7 +163,6 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
     setSelectedTemplateId(id);
     setStep('review');
     setCustomValues({});
-    setGeneratedText('');
     setEditedText('');
     setError(null);
   };
@@ -452,17 +172,7 @@ const DocumentWriter = ({ caseData, onClose, onSave, firmProfile }) => {
     setGenerating(true);
     setError(null);
     try {
-      const filledPrompt = fillWritingPrompt(template.prompt, allValues);
-      
-      let finalQuestion = `Genera un documento legal profesional en español peruano basado en esta plantilla. 
-Tono del escrito: ${tone}.
-Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos, citas ni hechos. Marca los datos que falten como [Por confirmar].`;
-
-      if (includeJurisprudence) {
-        finalQuestion += `\n\nMUY IMPORTANTE: Incluye al menos 2 citas de Jurisprudencia Peruana relevante (Casaciones de la Corte Suprema) o doctrina en la sección de Fundamentos de Derecho. Pon los títulos de las casaciones en **negrita** para que resalten.`;
-      }
-
-      finalQuestion += `\n\nIMPORTANTE: Puedes usar **negritas** para resaltar nombres y títulos. NO uses frases genéricas como "es importante considerar" ni "de acuerdo a la normativa vigente". Devuelve SOLO el texto del documento.\n\nPlantilla a seguir:\n${filledPrompt}`;
+      const finalQuestion = buildWritingQuestion(template, allValues, tone, includeJurisprudence);
 
       const result = await askGeminiAboutCase({
         caseData,
@@ -471,14 +181,15 @@ Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos
         importantDates: Array.isArray(caseData?.importantDates) ? caseData.importantDates : [],
         officialReferences: Array.isArray(caseData?.officialReferences) ? caseData.officialReferences : [],
         question: finalQuestion,
+        retrievalQuery: `${template.title} ${caseData?.summary || ''}`,
       });
-      const text = typeof result === 'string' ? result : result?.text || 'Error al generar';
+      const text = typeof result === 'string' ? result : result?.text;
+      if (!text?.trim()) throw new Error('La IA devolvió un borrador vacío. Intenta nuevamente.');
       // Mantener las negritas (**), limpiar otros marcadores de markdown
       const cleaned = text
         .replace(/^###?\s+/gm, '')
         .replace(/^\s*[-*]\s+/gm, '')
         .trim();
-      setGeneratedText(cleaned);
       setEditedText(cleaned);
       setStep('result');
     } catch (e) {
@@ -488,7 +199,10 @@ Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos
     }
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (saving || !editedText.trim()) return;
+    setSaving(true);
+    setError(null);
     const doc = {
       id: `doc-${Date.now()}`,
       name: `${template?.title || 'Escrito'} - ${new Date().toLocaleDateString('es-PE')}`,
@@ -496,8 +210,27 @@ Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos
       content: editedText,
       source: 'generated',
     };
-    onSave(doc);
-    onClose();
+    try {
+      const saved = await onSave(doc);
+      if (saved === false) {
+        setError('No se pudo guardar el borrador. Tu texto sigue disponible para reintentar.');
+        return;
+      }
+      onClose();
+    } catch {
+      setError('No se pudo guardar el borrador. Tu texto sigue disponible para reintentar.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDownloadWord = async () => {
+    setError(null);
+    try {
+      await exportToDocx(editedText, `${template?.title?.replace(/\s+/g, '_') || 'Escrito'}.docx`);
+    } catch {
+      setError('No se pudo exportar Word. Intenta nuevamente.');
+    }
   };
 
   return (
@@ -580,7 +313,7 @@ Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos
                     className="w-full rounded-lg border border-white/[0.08] bg-brand-dark px-3 py-2 text-sm text-brand-ivory focus:border-brand-gold/40 focus:outline-none"
                   >
                     <option value="Técnico y Persuasivo">Técnico y Persuasivo</option>
-                    <option value="Estricto e Intimidatorio">Estricto e Intimidatorio</option>
+                    <option value="Firme y formal">Firme y formal</option>
                     <option value="Conciliador y Formal">Conciliador y Formal</option>
                   </select>
                 </div>
@@ -607,7 +340,7 @@ Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos
               </details>}
               <div className="flex gap-3 pt-2">
                 <button
-                  onClick={() => setStep('select')}
+                  onClick={() => { setStep('select'); setError(null); }}
                   className="rounded-lg border border-white/[0.08] px-5 py-2.5 text-sm font-medium text-brand-accent hover:bg-white/[0.04] transition-colors"
                 >
                   Volver
@@ -637,19 +370,20 @@ Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos
                 className="w-full min-h-[400px] rounded-xl border border-white/[0.08] bg-brand-black/50 p-5 text-sm text-brand-ivory font-mono leading-relaxed focus:border-brand-gold/40 focus:outline-none resize-y"
                 spellCheck={false}
               />
-              <div className="flex gap-3 pt-2">
+              <div className="flex flex-wrap gap-3 pt-2">
                 <button
-                  onClick={() => setStep('select')}
+                  onClick={() => { setStep('select'); setError(null); }}
                   className="rounded-lg border border-white/[0.08] px-5 py-2.5 text-sm font-medium text-brand-accent hover:bg-white/[0.04] transition-colors"
                 >
                   Nueva plantilla
                 </button>
                 <button
                   onClick={handleSave}
-                  className="flex items-center gap-2 rounded-lg bg-brand-ivory px-6 py-2.5 text-sm font-bold text-brand-black transition-colors hover:bg-white"
+                  disabled={saving || !editedText.trim()}
+                  className="flex items-center gap-2 rounded-lg bg-brand-ivory px-6 py-2.5 text-sm font-bold text-brand-black transition-colors hover:bg-white disabled:opacity-50"
                 >
                   <FileText className="h-4 w-4" />
-                  Guardar en el expediente
+                  {saving ? 'Guardando...' : 'Guardar en el expediente'}
                 </button>
                 <button
                   onClick={handleDownloadPdf}
@@ -660,7 +394,7 @@ Usa los hechos disponibles en el expediente. No inventes nombres, fechas, montos
                   {isExportingPdf ? 'Generando PDF...' : 'Descargar PDF'}
                 </button>
                 <button
-                  onClick={() => exportToDocx(editedText, `${template?.title?.replace(/\s+/g, '_') || 'Escrito'}.docx`)}
+                  onClick={handleDownloadWord}
                   className="flex items-center gap-2 rounded-lg bg-blue-600/20 px-6 py-2.5 text-sm font-bold text-blue-400 transition-colors hover:bg-blue-600/30 border border-blue-500/30"
                 >
                   <FileText className="h-4 w-4" />

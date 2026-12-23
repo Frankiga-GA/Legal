@@ -1630,11 +1630,14 @@ const CaseWorkspace = ({ caseId, onClose, session, roleContext = null }) => {
           firmProfile={firmProfile}
           caseData={caseData}
           onClose={() => setShowDocumentWriter(false)}
-          onSave={(doc) => {
-            const updatedDocs = [...documents, doc];
-            handleUpdate({ documents: updatedDocs });
-            toast.success(`"${doc.name}" guardado en el expediente`);
-            setShowDocumentWriter(false);
+          onSave={async (doc) => {
+            const { cases: latestCases } = await loadCases();
+            const latestCase = latestCases.find((item) => item.id === caseData.id);
+            if (!latestCase) return false;
+            const updatedDocs = [...(Array.isArray(latestCase.documents) ? latestCase.documents : []), doc];
+            const saved = await handleUpdate({ documents: updatedDocs });
+            if (saved) toast.success(`"${doc.name}" guardado en el expediente`);
+            return saved;
           }}
         />
       )}
